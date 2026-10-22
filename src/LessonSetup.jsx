@@ -26,6 +26,7 @@ export default function LessonSetup({
   sizeId,
   puzzleId,
   levelTimes,
+  closed,
   onChart,
   onBoard,
   onPiece,
@@ -143,8 +144,8 @@ export default function LessonSetup({
       <div className="setup-block">
         <h2>藏品</h2>
         <div className="level-rail">
-          {PUZZLES.map((item, index) => {
-            const opened = !trackClears || isPuzzleClear(levelTimes, item.id);
+          {PUZZLES.map((item) => {
+            const opened = !trackClears || (isPuzzleClear(levelTimes, item.id) && !closed?.[item.id]);
             return (
               <button
                 key={item.id}
@@ -152,10 +153,11 @@ export default function LessonSetup({
                 className={`level-card${puzzleId === item.id ? ' is-on' : ''}${opened ? ' is-clear' : ' is-fogged'}`}
                 onClick={() => onPuzzle(item.id)}
                 aria-pressed={puzzleId === item.id}
-                aria-label={opened ? item.name : `未揭關卡 ${index + 1}`}
+                aria-label={item.name}
               >
                 <img src={item.url} alt="" loading="lazy" decoding="async" />
-                {trackClears && opened ? <i>過</i> : null}
+                {opened ? null : <span className="level-name">{item.name}</span>}
+                {trackClears && isPuzzleClear(levelTimes, item.id) ? <i>過</i> : null}
               </button>
             );
           })}

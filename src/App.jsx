@@ -5,7 +5,7 @@ import { BOARD_SIZES, sizeCount } from './grid.js';
 import { modeIdOf, MODE_BY_ID } from './modes.js';
 import { PUZZLES, puzzleById } from './puzzleImages.js';
 import { playBgm, setMuted, setBgmMuted, stopBgm, unlockAudio } from './audio.js';
-import { formatTime, getLevelRecords, getWeakest, loadPrefs, savePrefs } from './storage.js';
+import { closePuzzle, formatTime, getLevelRecords, getWeakest, loadPrefs, savePrefs } from './storage.js';
 import {
   HEARTBEAT_MS,
   isRoomEnded,
@@ -75,9 +75,11 @@ export default function App() {
   const size = BOARD_SIZES.find((item) => item.id === sizeId) || BOARD_SIZES[0];
   const locked = Boolean(lesson);
   const [levelTimes, setLevelTimes] = useState(() => loadPrefs().levels);
+  const [closed, setClosed] = useState(() => loadPrefs().closed || {});
   const levelRecords = getLevelRecords(puzzle.id);
   const weakest = getWeakest(3);
   const puzzleClear = isPuzzleClear(levelTimes, puzzle.id);
+  const revealed = puzzleClear && !closed[puzzle.id];
   const watching = Boolean(room) && !classLock;
   const playConfig = useMemo(
     () => ({ modeId, chartId, puzzle, sizeId, seed, shape }),
@@ -148,8 +150,15 @@ export default function App() {
 
   function leavePlay() {
     stopBgm();
-    setLevelTimes(loadPrefs().levels);
+    const prefs = loadPrefs();
+    setLevelTimes(prefs.levels);
+    setClosed(prefs.closed || {});
     setScreen('home');
+  }
+
+  function coverPuzzle() {
+    closePuzzle(puzzle.id);
+    setClosed(loadPrefs().closed || {});
   }
 
   useEffect(() => {
@@ -199,13 +208,16 @@ export default function App() {
       <main className="home">
         <section className="home-stage">
           <p className="kicker">假名拼圖</p>
-          <div className={`home-frame${puzzleClear ? '' : ' is-fogged'}`}>
-            <div className={`home-mat${puzzleClear ? '' : ' is-fogged'}`}>
+          <div className={`home-frame${revealed ? '' : ' is-fogged'}`}>
+            <div className={`home-mat${revealed ? '' : ' is-fogged'}`}>
               <img src={puzzle.url} alt="" />
             </div>
-            <span className="home-seal" aria-hidden="true">{puzzleClear ? '完' : '霧'}</span>
+            {revealed ? (
+              <button className="fog-btn" type="button" onClick={coverPuzzle}>重新霧化</button>
+            ) : null}
+            <span className="home-seal" aria-hidden="true">{revealed ? '完' : '霧'}</span>
             <div className="home-frame-meta">
-              <strong>{puzzleClear ? puzzle.name : '未揭之圖'}</strong>
+              <strong>{puzzle.name}</strong>
               <span>{size.label} · {sizeCount(size)} 片</span>
             </div>
           </div>
@@ -257,6 +269,7 @@ export default function App() {
               sizeId={sizeId}
               puzzleId={puzzleId}
               levelTimes={levelTimes}
+              closed={closed}
               onChart={pickChart}
               onBoard={pickBoard}
               onPiece={pickPiece}

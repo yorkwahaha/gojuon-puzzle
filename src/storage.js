@@ -6,12 +6,13 @@ const defaults = {
   shape: 'jigsaw',
   levels: {},
   mistakes: {},
+  closed: {},
 };
 
 let memoryCache = null;
 
 function cloneState(state) {
-  if (!state) return { ...defaults, levels: {}, mistakes: {} };
+  if (!state) return { ...defaults, levels: {}, mistakes: {}, closed: {} };
   return {
     ...state,
     levels: Object.fromEntries(
@@ -20,6 +21,7 @@ function cloneState(state) {
     mistakes: Object.fromEntries(
       Object.entries(state.mistakes || {}).map(([k, v]) => [k, { ...v }])
     ),
+    closed: { ...(state.closed || {}) },
   };
 }
 
@@ -42,6 +44,7 @@ function read() {
       mistakes: parsed.mistakes && typeof parsed.mistakes === 'object'
         ? Object.fromEntries(Object.entries(parsed.mistakes).map(([k, v]) => [k, { ...v }]))
         : {},
+      closed: parsed.closed && typeof parsed.closed === 'object' ? { ...parsed.closed } : {},
     };
     return memoryCache;
   } catch {
@@ -76,13 +79,26 @@ export function recordLevelBest(puzzleId, sizeId, ms) {
   const current = { ...(levels[puzzleId] || {}) };
   const prev = current[sizeId];
   const isBest = prev == null || ms < prev;
+  let dirty = isBest;
   if (isBest) {
     current[sizeId] = ms;
     levels[puzzleId] = current;
     state.levels = levels;
-    write(state);
   }
+  if (state.closed?.[puzzleId]) {
+    const closed = { ...state.closed };
+    delete closed[puzzleId];
+    state.closed = closed;
+    dirty = true;
+  }
+  if (dirty) write(state);
   return { isBest, best: isBest ? ms : prev };
+}
+
+export function closePuzzle(puzzleId) {
+  const state = read();
+  if (state.closed?.[puzzleId]) return;
+  write({ ...state, closed: { ...state.closed, [puzzleId]: 1 } });
 }
 
 export function getLevelRecords(puzzleId) {

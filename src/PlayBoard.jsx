@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CHARTS, answerOf, chartCells, glyphFor, promptOf } from './kana.js';
-import { MODE_BY_ID } from './modes.js';
+import { MODE_BY_ID, speakSlotOnPlace } from './modes.js';
 import { BOARD_SIZES, sizeCount } from './grid.js';
 import {
   TAB_FRAC,
@@ -385,8 +385,9 @@ export default function PlayBoard({
 
   function place(piece, slotCell) {
     if (!piece || !slotCell || placed.has(slotCell.id)) return;
-    speak(slotCell);
-    if (piece.id === slotCell.id) {
+    const correct = piece.id === slotCell.id;
+    if (speakSlotOnPlace(correct, mode)) speak(slotCell);
+    if (correct) {
       playSnap();
       setPlaced((prev) => {
         const next = new Set(prev);

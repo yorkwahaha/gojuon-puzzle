@@ -48,6 +48,21 @@ test('wrong placements accumulate into the weakest kana list', () => {
   assert.ok(weakest.findIndex((item) => item.id === 'seion-a') < weakest.findIndex((item) => item.id === 'seion-i'));
 });
 
+test('closing a solved puzzle fogs it without dropping the best time', () => {
+  const id = './puzzles/cover-check.webp';
+  storage.recordLevelBest(id, '8x4', 5000);
+  storage.closePuzzle(id);
+  storage.savePrefs({ muted: true });
+  const covered = storage.loadPrefs();
+  assert.equal(covered.closed[id], 1);
+  assert.equal(covered.levels[id]['8x4'], 5000);
+
+  storage.recordLevelBest(id, '8x4', 8000);
+  const reopened = storage.loadPrefs();
+  assert.equal(reopened.closed[id], undefined);
+  assert.equal(reopened.levels[id]['8x4'], 5000);
+});
+
 test('temporary localStorage eviction does not destroy the in-memory session progress', () => {
   localStorage.setItem('gojuon-puzzle-v1', JSON.stringify({
     muted: false,

@@ -27,6 +27,10 @@ export function modeIdOf(board, piece) {
   return `${board}-${piece}`;
 }
 
+export function speakSlotOnPlace(correct, mode) {
+  return correct || mode.listen || mode.answer !== 'roma';
+}
+
 export function modeOf(board, piece) {
   const listen = board === 'listen';
   return {

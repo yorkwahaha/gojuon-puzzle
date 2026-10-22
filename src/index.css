@@ -25,6 +25,19 @@ body,
   height: 100%;
 }
 
+html,
+body {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+html:has(.is-play) body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 body {
   color: var(--ink);
   font-family: var(--font-ui);
@@ -132,6 +145,20 @@ button {
   background:
     radial-gradient(90% 70% at 50% 42%, oklch(0.92 0.02 90 / 0.28), transparent 62%),
     linear-gradient(180deg, oklch(0.78 0.02 90 / 0.22), oklch(0.22 0.02 50 / 0.38));
+}
+
+.fog-btn {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  z-index: 2;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid oklch(0.92 0.02 90 / 0.5);
+  background: oklch(0.14 0.02 48 / 0.78);
+  color: var(--paper);
+  font-size: 12px;
+  letter-spacing: 0.16em;
 }
 
 .home-seal {
@@ -473,8 +500,28 @@ button {
   opacity: 1;
 }
 
+.level-name {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  padding: 12px 4px 3px;
+  overflow: hidden;
+  background: linear-gradient(transparent, oklch(0.12 0.02 48 / 0.9));
+  color: var(--paper);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .level-card i {
   position: absolute;
+  z-index: 1;
   top: 4px;
   right: 4px;
   padding: 1px 5px;
@@ -665,11 +712,19 @@ button {
   height: 100svh;
   overflow: hidden;
   user-select: none;
-  touch-action: none;
   overscroll-behavior: none;
   background:
     radial-gradient(900px 420px at 50% -10%, oklch(0.34 0.04 55 / 0.55), transparent 60%),
     var(--lacquer);
+}
+
+.play :not(.review-card, .review-card *) {
+  touch-action: none;
+}
+
+.review-card,
+.review-card * {
+  touch-action: pan-y;
 }
 
 .hud {

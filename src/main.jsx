@@ -1,7 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
+import { lockFingerPan } from './lockTouch.js';
 import './index.css';
+
+lockFingerPan();
 
 const params = new URLSearchParams(window.location.search);
 if (params.get('watch') === '1' && !/teacher\.html$/i.test(window.location.pathname)) {

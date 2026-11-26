@@ -62,7 +62,7 @@ function edge(x0, y0, x1, y1, kind, ox, oy, depth) {
   ].join(' ');
 }
 
-export function jigsawPath(edges) {
+function jigsawPath(edges) {
   const a = TAB_FRAC / (1 + 2 * TAB_FRAC);
   const z = 1 - a;
   return [

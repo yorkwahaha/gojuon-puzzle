@@ -1,22 +1,9 @@
-import { CHARTS, RANGE_ORDER, chartCells } from './kana.js';
-import { withoutHomophones } from './review.js';
-import { BOARD_SIZES, fitSizeId, sizeCount } from './grid.js';
+import { CHARTS, RANGE_ORDER } from './kana.js';
+import { BOARD_SIZES, sizeCount } from './grid.js';
+import { poolCount } from './lesson.js';
 import { BOARD_CHOICES, PIECE_CHOICES, SHAPE_CHOICES } from './modes.js';
 import { PUZZLES } from './puzzleImages.js';
-import { formatTime } from './storage.js';
-
-export function poolCount(chartId, listen) {
-  const cells = chartCells(chartId);
-  return (listen ? withoutHomophones(cells) : cells).length;
-}
-
-export function fittedSize(chartId, listen, sizeId) {
-  return fitSizeId(sizeId, poolCount(chartId, listen));
-}
-
-function isPuzzleClear(levelTimes, puzzleId) {
-  return Object.keys(levelTimes[puzzleId] || {}).length > 0;
-}
+import { formatTime, isPuzzleClear } from './storage.js';
 
 export default function LessonSetup({
   chartId,
@@ -150,7 +137,7 @@ export default function LessonSetup({
               <button
                 key={item.id}
                 type="button"
-                className={`level-card${puzzleId === item.id ? ' is-on' : ''}${opened ? ' is-clear' : ' is-fogged'}`}
+                className={`level-card${puzzleId === item.id ? ' is-on' : ''}${opened ? '' : ' is-fogged'}`}
                 onClick={() => onPuzzle(item.id)}
                 aria-pressed={puzzleId === item.id}
                 aria-label={item.name}

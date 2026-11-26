@@ -80,3 +80,27 @@ test('temporary localStorage eviction does not destroy the in-memory session pro
   assert.equal(persisted.bgmMuted, true);
   assert.equal(persisted.levels['./puzzles/demo.webp']['10x5'], 31000);
 });
+
+test('a rejected write keeps progress in memory while storage still has the old save', () => {
+  const id = './puzzles/quota-check.webp';
+  const setItem = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error('quota'); };
+  try {
+    storage.recordLevelBest(id, '8x4', 1700);
+    assert.equal(storage.loadPrefs().levels[id]?.['8x4'], 1700);
+  } finally {
+    localStorage.setItem = setItem;
+  }
+  storage.savePrefs({muted: false});
+  assert.equal(JSON.parse(localStorage.getItem('gojuon-puzzle-v1')).levels[id]['8x4'], 1700);
+});
+
+test('malformed saved records are skipped when reading progress', () => {
+  const id = './puzzles/partial-save.webp';
+  localStorage.setItem('gojuon-puzzle-v1', JSON.stringify({
+    levels: {[id]: {'8x4': 'broken', '6x3': 500}},
+    mistakes: {bad: null},
+  }));
+  assert.deepEqual(storage.getLevelRecords(id), [{sizeId: '6x3', ms: 500}]);
+  assert.deepEqual(storage.getWeakest(), []);
+});

@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import worker, {ClassroomRoom} from '../classroom/worker.js';
+import {createSession, joinStudent, MAX_SNAPSHOT_BYTES} from '../classroom/classroom-core.mjs';
+
+function classroom({allow = true, initial} = {}) {
+  const rooms = new Map();
+  const env = {
+    ROOM_LIMIT: {limit: async () => ({success: allow})},
+    ROOMS: {
+      idFromName: (code) => code,
+      get(code) {
+        if (!rooms.has(code)) {
+          let session = structuredClone(initial);
+          let tail = Promise.resolve();
+          const storage = {
+            get: async () => structuredClone(session),
+            put: async (_key, value) => { session = structuredClone(value); },
+            delete: async () => { session = undefined; },
+            setAlarm: async () => {},
+            transaction(callback) {
+              const result = tail.then(() => callback(storage));
+              tail = result.catch(() => {});
+              return result;
+            },
+          };
+          rooms.set(code, new ClassroomRoom({storage}));
+        }
+        return rooms.get(code);
+      },
+    },
+  };
+  return (path, {method = 'GET', token, data, body} = {}) => worker.fetch(new Request(
+    `https://example.test${path}`,
+    {
+      method,
+      headers: token ? {Authorization: `Bearer ${token}`} : {},
+      body: data === undefined ? body : JSON.stringify(data),
+      ...(body instanceof ReadableStream ? {duplex: 'half'} : {}),
+    },
+  ), env);
+}
+
+const lesson = {
+  chartId: 'dakuon',
+  modeId: 'listen-hira',
+  sizeId: '8x4',
+  shape: 'rect',
+  puzzleId: '五条悟.webp',
+};
+
+test('classroom invite grants one seat and the server owns the assigned lesson', async () => {
+  const request = classroom();
+  const created = await request('/rooms', {method: 'POST', data: lesson});
+  assert.equal(created.status, 201);
+  assert.equal(created.headers.get('Cache-Control'), 'no-store');
+  const {code, teacherToken, inviteToken} = await created.json();
+  assert.notEqual(inviteToken, teacherToken);
+
+  const path = `/rooms/${code}`;
+  assert.equal((await request(`${path}/join`, {method: 'POST'})).status, 403);
+  const joins = await Promise.all(Array.from({length: 2}, () =>
+    request(`${path}/join`, {method: 'POST', token: inviteToken})
+  ));
+  assert.deepEqual(joins.map((response) => response.status).sort(), [200, 409]);
+  const {studentToken} = await joins.find((response) => response.ok).json();
+  assert.equal((await request(path, {token: inviteToken})).status, 401);
+
+  const written = await request(`${path}/snapshot`, {
+    method: 'PUT',
+    token: studentToken,
+    data: {phase: 'play', config: {chartId: 'all', puzzleId: 'other.webp', seed: 42}},
+  });
+  assert.equal(written.status, 200);
+  const fitted = {...lesson, sizeId: '6x3'};
+  assert.deepEqual((await written.json()).lesson, fitted);
+  const {snapshot} = await (await request(path, {token: teacherToken})).json();
+  assert.deepEqual(snapshot.config, {...fitted, seed: 42});
+});
+
+test('snapshot validation rejects malformed fields without a server error', async () => {
+  const request = classroom();
+  const {code, inviteToken} = await (await request('/rooms', {method: 'POST', data: lesson})).json();
+  const {studentToken} = await (await request(`/rooms/${code}/join`, {method: 'POST', token: inviteToken})).json();
+  const response = await request(`/rooms/${code}/snapshot`, {
+    method: 'PUT',
+    token: studentToken,
+    data: {phase: 'lobby', mistakes: {toString: null}},
+  });
+  assert.equal(response.status, 200);
+});
+
+test('ending a room while a snapshot is being read rejects that snapshot', async () => {
+  const request = classroom();
+  const {code, teacherToken, inviteToken} = await (await request('/rooms', {method: 'POST', data: lesson})).json();
+  const path = `/rooms/${code}`;
+  const {studentToken} = await (await request(`${path}/join`, {method: 'POST', token: inviteToken})).json();
+  let stream;
+  const body = new ReadableStream({start(controller) { stream = controller; }});
+  const pending = request(`${path}/snapshot`, {method: 'PUT', token: studentToken, body});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await request(`${path}/end`, {method: 'POST', token: teacherToken})).status, 200);
+  stream.enqueue(new TextEncoder().encode('{"phase":"lobby"}'));
+  stream.close();
+  assert.equal((await pending).status, 409);
+});
+
+test('the edge rejects rate-limited requests before reaching room storage', async () => {
+  const request = classroom({allow: false});
+  assert.equal((await request('/rooms', {method: 'POST', data: lesson})).status, 429);
+  assert.equal((await request('/rooms/ABCD/unknown')).status, 404);
+});
+
+test('the snapshot size limit counts UTF-8 bytes', async () => {
+  const request = classroom();
+  const {code, inviteToken} = await (await request('/rooms', {method: 'POST', data: lesson})).json();
+  const {studentToken} = await (await request(`/rooms/${code}/join`, {method: 'POST', token: inviteToken})).json();
+  const response = await request(`/rooms/${code}/snapshot`, {
+    method: 'PUT',
+    token: studentToken,
+    data: {phase: 'lobby', padding: '界'.repeat(Math.ceil(MAX_SNAPSHOT_BYTES / 3))},
+  });
+  assert.equal(response.status, 413);
+});
+
+test('expired room identifiers can be reclaimed through random creation', async () => {
+  const request = classroom({initial: createSession(0, {code: 'ABCD'})});
+  assert.equal((await request('/rooms', {method: 'POST', data: lesson})).status, 201);
+});
+
+test('legacy classrooms still accept snapshots from a previously authenticated student', async () => {
+  const now = Date.now();
+  const initial = createSession(now, {code: 'ABCD'});
+  const {studentToken} = joinStudent(initial, now);
+  const request = classroom({initial});
+  assert.equal((await request('/rooms/ABCD/join', {method: 'POST'})).status, 403);
+  const response = await request('/rooms/ABCD/snapshot', {
+    method: 'PUT',
+    token: studentToken,
+    data: {phase: 'lobby'},
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lesson, null);
+});

@@ -12,11 +12,11 @@ export default function Fireworks() {
     if (reduced) return undefined;
 
     const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
     const sparks = [];
     const view = { w: window.innerWidth, h: window.innerHeight };
     let frame = 0;
     let resizeRaf = 0;
-    let running = true;
     let lastBurst = 0;
 
     function resize() {
@@ -52,7 +52,6 @@ export default function Fireworks() {
     }
 
     function tick(now) {
-      if (!running) return;
       ctx.clearRect(0, 0, view.w, view.h);
       if (now - lastBurst > 280 || sparks.length < 18) {
         burst();
@@ -91,7 +90,6 @@ export default function Fireworks() {
     window.addEventListener('resize', onResize);
     frame = window.requestAnimationFrame(tick);
     return () => {
-      running = false;
       window.cancelAnimationFrame(frame);
       if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       window.removeEventListener('resize', onResize);

@@ -10,6 +10,11 @@ const defaults = {
 };
 
 let memoryCache = null;
+let lastRaw;
+
+function entries(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value) : [];
+}
 
 function cloneState(state) {
   if (!state) return { ...defaults, levels: {}, mistakes: {}, closed: {} };
@@ -28,23 +33,26 @@ function cloneState(state) {
 function read() {
   try {
     const raw = localStorage.getItem(KEY);
+    if (memoryCache && (raw === lastRaw || !raw)) return memoryCache;
     if (!raw) {
-      if (memoryCache) return memoryCache;
       memoryCache = cloneState(defaults);
       return memoryCache;
     }
     const parsed = JSON.parse(raw);
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') return memoryCache || cloneState(defaults);
+    lastRaw = raw;
     memoryCache = {
       muted: Boolean(parsed.muted),
       bgmMuted: Boolean(parsed.bgmMuted),
       shape: parsed.shape === 'rect' ? 'rect' : 'jigsaw',
-      levels: parsed.levels && typeof parsed.levels === 'object'
-        ? Object.fromEntries(Object.entries(parsed.levels).map(([k, v]) => [k, { ...v }]))
-        : {},
-      mistakes: parsed.mistakes && typeof parsed.mistakes === 'object'
-        ? Object.fromEntries(Object.entries(parsed.mistakes).map(([k, v]) => [k, { ...v }]))
-        : {},
-      closed: parsed.closed && typeof parsed.closed === 'object' ? { ...parsed.closed } : {},
+      levels: Object.fromEntries(entries(parsed.levels).map(([id, times]) => [
+        id, Object.fromEntries(entries(times).filter(([, ms]) => Number.isFinite(ms) && ms >= 0)),
+      ])),
+      mistakes: Object.fromEntries(entries(parsed.mistakes).filter(([, item]) =>
+        typeof item?.id === 'string' && typeof item.kana === 'string'
+          && typeof item.romaji === 'string' && Number.isSafeInteger(item.count) && item.count > 0
+      )),
+      closed: Object.fromEntries(entries(parsed.closed).filter(([, value]) => value === 1)),
     };
     return memoryCache;
   } catch {
@@ -57,7 +65,9 @@ function read() {
 function write(state) {
   memoryCache = cloneState(state);
   try {
-    localStorage.setItem(KEY, JSON.stringify(memoryCache));
+    const raw = JSON.stringify(memoryCache);
+    localStorage.setItem(KEY, raw);
+    lastRaw = raw;
   } catch {
     // ignore quota or storage exceptions
   }
@@ -68,9 +78,7 @@ export function loadPrefs() {
 }
 
 export function savePrefs(patch) {
-  const next = { ...read(), ...patch };
-  write(next);
-  return next;
+  write({ ...read(), ...patch });
 }
 
 export function recordLevelBest(puzzleId, sizeId, ms) {
@@ -92,7 +100,6 @@ export function recordLevelBest(puzzleId, sizeId, ms) {
     dirty = true;
   }
   if (dirty) write(state);
-  return { isBest, best: isBest ? ms : prev };
 }
 
 export function closePuzzle(puzzleId) {
@@ -106,6 +113,10 @@ export function getLevelRecords(puzzleId) {
   return Object.entries(times)
     .map(([sizeId, ms]) => ({ sizeId, ms }))
     .sort((a, b) => a.ms - b.ms);
+}
+
+export function isPuzzleClear(levelTimes, puzzleId) {
+  return Object.keys(levelTimes[puzzleId] || {}).length > 0;
 }
 
 export function recordMistakes(mistakes) {

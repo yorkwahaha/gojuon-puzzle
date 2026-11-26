@@ -1,20 +1,22 @@
-export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-export const CODE_LENGTH = 4;
-export const STALE_MS = 45_000;
-export const CONNECTED_MS = 8_000;
+import {normalizeLesson} from '../src/lesson.js';
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_LENGTH = 4;
+const STALE_MS = 45_000;
+const CONNECTED_MS = 8_000;
 export const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
 export const MAX_SNAPSHOT_BYTES = 16 * 1024;
 
-const PHASES = new Set(['empty', 'lobby', 'play', 'review', 'done']);
-const CHARTS = new Set(['seion', 'dakuon', 'youon', 'all']);
-const SIZES = new Set(['6x3', '8x4', '10x5', '12x6', '14x7']);
-const SHAPES = new Set(['jigsaw', 'rect']);
+const PHASES = new Set(['lobby', 'play', 'review', 'done']);
+const ROOM_PATH = new RegExp(`^/rooms/([${CODE_ALPHABET}]{${CODE_LENGTH}})(/join|/snapshot|/end)?$`);
+export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{24}$/;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-  'Access-Control-Max-Age': '86400',
+  'Access-Control-Max-Age': '600',
+  'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
@@ -32,15 +34,17 @@ export function generateCode() {
   return code;
 }
 
-export function generateToken() {
+function generateToken() {
   const bytes = randomBytes(18);
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-export function isRoomCode(value) {
-  return typeof value === 'string' && new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`).test(value);
+export function roomRoute(request) {
+  const path = new URL(request.url).pathname.replace(/\/+$/, '');
+  const match = ROOM_PATH.exec(path);
+  return {path, code: match?.[1], action: match?.[2] || ''};
 }
 
 function clipString(value, max) {
@@ -49,30 +53,13 @@ function clipString(value, max) {
 }
 
 function clipInt(value, min, max) {
-  if (value == null || value === '') return null;
-  if (!Number.isFinite(Number(value))) return null;
-  const next = Math.round(Number(value));
-  if (!Number.isInteger(next)) return null;
-  return Math.min(max, Math.max(min, next));
-}
-
-function sanitizeConfig(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const chartId = CHARTS.has(raw.chartId) ? raw.chartId : 'seion';
-  const sizeId = SIZES.has(raw.sizeId) ? raw.sizeId : '8x4';
-  return {
-    modeId: clipString(raw.modeId, 24) || 'kata-hira',
-    chartId,
-    puzzleId: clipString(raw.puzzleId, 80),
-    sizeId,
-    shape: SHAPES.has(raw.shape) ? raw.shape : 'jigsaw',
-    seed: clipInt(raw.seed, 0, 4294967295),
-  };
+  if (!Number.isFinite(value)) return null;
+  return Math.min(max, Math.max(min, Math.round(value)));
 }
 
 function sanitizeIdList(raw, max = 100) {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, max).map((id) => clipString(id, 32)).filter(Boolean);
+  return [...new Set(raw.slice(0, max).map((id) => clipString(id, 32)).filter(Boolean))];
 }
 
 function sanitizeReview(raw) {
@@ -80,11 +67,11 @@ function sanitizeReview(raw) {
   const keys = sanitizeIdList(raw.keys, 8);
   if (!keys.length) return null;
   const keySet = new Set(keys);
-  const counts = {};
+  const counts = Object.create(null);
   if (raw.counts && typeof raw.counts === 'object' && !Array.isArray(raw.counts)) {
     for (const [id, count] of Object.entries(raw.counts).slice(0, 100)) {
       const safeId = clipString(id, 32);
-      if (!safeId) continue;
+      if (!keySet.has(safeId)) continue;
       counts[safeId] = clipInt(count, 0, 999) || 0;
     }
   }
@@ -103,17 +90,14 @@ function sanitizeReview(raw) {
   };
 }
 
-export function sanitizeSnapshot(raw) {
+export function sanitizeSnapshot(raw, lesson) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const phase = PHASES.has(raw.phase) ? raw.phase : 'lobby';
-  const placed = Array.isArray(raw.placed)
-    ? raw.placed.slice(0, 100).map((id) => clipString(id, 32)).filter(Boolean)
-    : [];
+  const config = lesson || normalizeLesson(raw.config);
   return {
     phase,
-    heartbeat: clipInt(raw.heartbeat, 0, Number.MAX_SAFE_INTEGER) || Date.now(),
-    config: sanitizeConfig(raw.config),
-    placed,
+    config: config ? {...config, seed: clipInt(raw.config?.seed, 0, 4294967295)} : null,
+    placed: sanitizeIdList(raw.placed),
     mistakes: clipInt(raw.mistakes, 0, 999) || 0,
     selected: clipString(raw.selected, 32) || null,
     focusSlot: clipString(raw.focusSlot, 32) || null,
@@ -126,16 +110,15 @@ export function sanitizeSnapshot(raw) {
   };
 }
 
-export function createSession(now, {code} = {}) {
-  const roomCode = code || generateCode();
-  if (!isRoomCode(roomCode)) throw new TypeError('Invalid room code');
+export function createSession(now, {code, lesson}) {
   return {
-    code: roomCode,
+    code,
+    lesson,
+    inviteToken: lesson ? generateToken() : null,
     teacherToken: generateToken(),
     studentToken: null,
     studentSeenAt: 0,
     ended: false,
-    endedAt: 0,
     createdAt: now,
     snapshot: null,
     snapshotRevision: -1,
@@ -146,7 +129,7 @@ export function sessionExpired(session, now) {
   return !session || now - session.createdAt >= ROOM_TTL_MS;
 }
 
-export function studentConnected(session, now) {
+function studentConnected(session, now) {
   return Boolean(session?.studentToken && now - session.studentSeenAt <= CONNECTED_MS);
 }
 
@@ -165,12 +148,13 @@ export function joinStudent(session, now) {
 
 export function putSnapshot(session, token, raw, now) {
   if (!session || sessionExpired(session, now)) return {error: 'not_found', status: 404};
-  if (token !== session.studentToken) return {error: 'unauthorized', status: 401};
+  if (!token || token !== session.studentToken) return {error: 'unauthorized', status: 401};
   if (session.ended) return {error: 'ended', status: 409};
-  const snapshot = sanitizeSnapshot(raw);
+  const snapshot = sanitizeSnapshot(raw, session.lesson);
   if (!snapshot) return {error: 'invalid_snapshot', status: 400};
   const currentRevision = Number.isSafeInteger(session.snapshotRevision) ? session.snapshotRevision : -1;
   const nextRevision = snapshot.revision == null ? currentRevision + 1 : snapshot.revision;
+  if (!Number.isSafeInteger(nextRevision)) return {error: 'invalid_snapshot', status: 400};
   if (nextRevision <= currentRevision) {
     return {error: 'stale_snapshot', status: 409, revision: currentRevision};
   }
@@ -178,14 +162,13 @@ export function putSnapshot(session, token, raw, now) {
   session.snapshot = snapshot;
   session.snapshotRevision = nextRevision;
   session.studentSeenAt = now;
-  return {ended: false, revision: nextRevision};
+  return {revision: nextRevision, lesson: session.lesson || null};
 }
 
-export function teacherView(session, token, now) {
+function teacherView(session, token, now) {
   if (!session || sessionExpired(session, now)) return {error: 'not_found', status: 404};
   if (token !== session.teacherToken) return {error: 'unauthorized', status: 401};
   return {
-    code: session.code,
     ended: session.ended,
     studentJoined: Boolean(session.studentToken),
     studentConnected: studentConnected(session, now),
@@ -193,59 +176,31 @@ export function teacherView(session, token, now) {
   };
 }
 
-export function endSession(session, token, now) {
+function endSession(session, token, now) {
   if (!session || sessionExpired(session, now)) return {error: 'not_found', status: 404};
   if (token !== session.teacherToken) return {error: 'unauthorized', status: 401};
   session.ended = true;
-  session.endedAt = now;
   return {ended: true};
 }
 
-export class MemoryStore {
-  constructor() {
-    this.rooms = new Map();
-  }
-
-  async create(session) {
-    this.rooms.set(session.code, session);
-    return session;
-  }
-
-  async get(code) {
-    return this.rooms.get(code) || null;
-  }
-
-  async save(session) {
-    this.rooms.set(session.code, session);
-    return session;
-  }
-
-  async purge(now) {
-    for (const [code, session] of this.rooms) {
-      if (sessionExpired(session, now)) this.rooms.delete(code);
-    }
-  }
-}
-
-function json(status, body) {
+export function json(status, body, headers) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {...CORS, 'Content-Type': 'application/json; charset=utf-8'},
+    headers: {...CORS, 'Content-Type': 'application/json; charset=utf-8', ...headers},
   });
 }
 
-function bearer(request) {
+export function preflight() {
+  return new Response(null, {status: 204, headers: CORS});
+}
+
+export function bearer(request) {
   const header = request.headers.get('authorization') || '';
   const match = header.match(/^Bearer\s+(\S+)$/i);
-  return match ? match[1] : '';
+  return match && TOKEN_PATTERN.test(match[1]) ? match[1] : '';
 }
 
-function roomFromPath(path) {
-  const match = path.match(/^\/rooms\/([A-HJ-NP-Z2-9]{4})(?=\/|$)/);
-  return match ? match[1] : '';
-}
-
-async function readJson(request) {
+export async function readJson(request) {
   const length = Number(request.headers.get('content-length'));
   if (Number.isFinite(length) && length > MAX_SNAPSHOT_BYTES) {
     return {error: json(413, {error: 'too_large'})};
@@ -255,90 +210,82 @@ async function readJson(request) {
   const decoder = new TextDecoder();
   let bytes = 0;
   let text = '';
-  while (true) {
-    const {done, value} = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_SNAPSHOT_BYTES) {
-      await reader.cancel().catch(() => {});
-      return {error: json(413, {error: 'too_large'})};
-    }
-    text += decoder.decode(value, {stream: true});
-  }
-  text += decoder.decode();
-  if (!text) return {value: null};
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    void reader.cancel().catch(() => {});
+  }, 8000);
   try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_SNAPSHOT_BYTES) {
+        void reader.cancel().catch(() => {});
+        return {error: json(413, {error: 'too_large'})};
+      }
+      text += decoder.decode(value, {stream: true});
+    }
+    if (timedOut) return {error: json(408, {error: 'timeout'})};
+    text += decoder.decode();
     return {value: JSON.parse(text)};
   } catch {
     return {error: json(400, {error: 'invalid_json'})};
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
   }
 }
 
-export async function handleClassroomRequest(request, store, now = Date.now(), {allowExplicitCreate = false} = {}) {
-  if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS});
-
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
-  await store.purge?.(now);
-
-  if (request.method === 'POST' && path === '/rooms') {
-    let session;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      const candidate = createSession(now);
-      if (!(await store.get(candidate.code))) {
-        session = await store.create(candidate);
-        break;
-      }
-    }
-    if (!session) return json(503, {error: 'busy'});
-    return json(201, {code: session.code, teacherToken: session.teacherToken});
+export async function handleClassroomRequest(request, storage) {
+  const {code, action} = roomRoute(request);
+  const token = bearer(request);
+  if (!action && request.method === 'POST') {
+    const lesson = await request.json();
+    return storage.transaction(async (txn) => {
+      const now = Date.now();
+      if (!sessionExpired(await txn.get('session'), now)) return json(409, {error: 'exists'});
+      const session = createSession(now, {code, lesson});
+      await txn.put('session', session);
+      await txn.setAlarm(now + ROOM_TTL_MS);
+      return json(201, {code, teacherToken: session.teacherToken, inviteToken: session.inviteToken, lesson});
+    });
   }
 
-  const code = roomFromPath(path);
-  if (!code) return json(404, {error: 'not_found'});
-  const rest = path.slice(`/rooms/${code}`.length);
+  const session = await storage.get('session');
+  const now = Date.now();
+  if (sessionExpired(session, now)) return json(404, {error: 'not_found'});
 
-  if (request.method === 'POST' && rest === '') {
-    if (!allowExplicitCreate) return json(404, {error: 'not_found'});
-    if (await store.get(code)) return json(409, {error: 'exists'});
-    const session = await store.create(createSession(now, {code}));
-    return json(201, {code: session.code, teacherToken: session.teacherToken});
+  if (!action) {
+    const result = teacherView(session, token, now);
+    return result.error ? json(result.status, {error: result.error}) : json(200, result);
   }
 
-  const session = await store.get(code);
-  if (!session || sessionExpired(session, now)) return json(404, {error: 'not_found'});
-
-  if (request.method === 'POST' && rest === '/join') {
-    const result = joinStudent(session, now);
-    if (result.error) return json(result.status, {error: result.error});
-    await store.save(session);
-    return json(200, {studentToken: result.studentToken});
-  }
-
-  if (request.method === 'PUT' && rest === '/snapshot') {
-    const token = bearer(request);
+  let snapshot;
+  if (action === '/snapshot') {
     if (token !== session.studentToken) return json(401, {error: 'unauthorized'});
     if (session.ended) return json(409, {error: 'ended'});
     const parsed = await readJson(request);
     if (parsed.error) return parsed.error;
-    const result = putSnapshot(session, token, parsed.value, now);
+    snapshot = parsed.value;
+  }
+
+  // Reading a request body yields to other requests. Check the current seat and end state at commit time.
+  return storage.transaction(async (txn) => {
+    const current = await txn.get('session');
+    const now = Date.now();
+    if (sessionExpired(current, now)) return json(404, {error: 'not_found'});
+    let result;
+    if (action === '/join') {
+      if (!token || token !== current.inviteToken) return json(403, {error: 'invalid_invite'});
+      result = joinStudent(current, now);
+    } else if (action === '/snapshot') {
+      result = putSnapshot(current, token, snapshot, now);
+    } else {
+      result = endSession(current, token, now);
+    }
     if (result.error) return json(result.status, {error: result.error, revision: result.revision});
-    await store.save(session);
+    await txn.put('session', current);
     return json(200, result);
-  }
-
-  if (request.method === 'GET' && rest === '') {
-    const result = teacherView(session, bearer(request), now);
-    if (result.error) return json(result.status, {error: result.error});
-    return json(200, result);
-  }
-
-  if (request.method === 'POST' && rest === '/end') {
-    const result = endSession(session, bearer(request), now);
-    if (result.error) return json(result.status, {error: result.error});
-    await store.save(session);
-    return json(200, result);
-  }
-
-  return json(404, {error: 'not_found'});
+  });
 }

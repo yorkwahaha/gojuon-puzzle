@@ -10,3 +10,8 @@ bindings = [{ name = "ROOMS", class_name = "ClassroomRoom" }]
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ClassroomRoom"]
+
+[[ratelimits]]
+name = "ROOM_LIMIT"
+namespace_id = "730602673"
+simple = { limit = 1000, period = 60 }

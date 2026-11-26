@@ -1153,6 +1153,8 @@ button {
   z-index: 2;
   bottom: 28px;
   margin: 0;
+  border: 0;
+  background: transparent;
   color: oklch(0.96 0.02 95 / 0.8);
   font-size: 14px;
   letter-spacing: 0.18em;

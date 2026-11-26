@@ -1,37 +1,37 @@
 const SEION_ROWS = [
-  { id: 'a', h: 'あ', k: 'ア', cells: ['a', 'i', 'u', 'e', 'o'] },
-  { id: 'ka', h: 'か', k: 'カ', cells: ['ka', 'ki', 'ku', 'ke', 'ko'] },
-  { id: 'sa', h: 'さ', k: 'サ', cells: ['sa', 'shi', 'su', 'se', 'so'] },
-  { id: 'ta', h: 'た', k: 'タ', cells: ['ta', 'chi', 'tsu', 'te', 'to'] },
-  { id: 'na', h: 'な', k: 'ナ', cells: ['na', 'ni', 'nu', 'ne', 'no'] },
-  { id: 'ha', h: 'は', k: 'ハ', cells: ['ha', 'hi', 'fu', 'he', 'ho'] },
-  { id: 'ma', h: 'ま', k: 'マ', cells: ['ma', 'mi', 'mu', 'me', 'mo'] },
-  { id: 'ya', h: 'や', k: 'ヤ', cells: ['ya', null, 'yu', null, 'yo'] },
-  { id: 'ra', h: 'ら', k: 'ラ', cells: ['ra', 'ri', 'ru', 're', 'ro'] },
-  { id: 'wa', h: 'わ', k: 'ワ', cells: ['wa', null, null, null, 'wo'] },
-  { id: 'n', h: 'ん', k: 'ン', cells: ['n', null, null, null, null] },
+  ['a', 'i', 'u', 'e', 'o'],
+  ['ka', 'ki', 'ku', 'ke', 'ko'],
+  ['sa', 'shi', 'su', 'se', 'so'],
+  ['ta', 'chi', 'tsu', 'te', 'to'],
+  ['na', 'ni', 'nu', 'ne', 'no'],
+  ['ha', 'hi', 'fu', 'he', 'ho'],
+  ['ma', 'mi', 'mu', 'me', 'mo'],
+  ['ya', null, 'yu', null, 'yo'],
+  ['ra', 'ri', 'ru', 're', 'ro'],
+  ['wa', null, null, null, 'wo'],
+  ['n', null, null, null, null],
 ];
 
 const DAKUON_ROWS = [
-  { id: 'ga', h: 'が', k: 'ガ', cells: ['ga', 'gi', 'gu', 'ge', 'go'] },
-  { id: 'za', h: 'ざ', k: 'ザ', cells: ['za', 'ji', 'zu', 'ze', 'zo'] },
-  { id: 'da', h: 'だ', k: 'ダ', cells: ['da', 'di', 'du', 'de', 'do'] },
-  { id: 'ba', h: 'ば', k: 'バ', cells: ['ba', 'bi', 'bu', 'be', 'bo'] },
-  { id: 'pa', h: 'ぱ', k: 'パ', cells: ['pa', 'pi', 'pu', 'pe', 'po'] },
+  ['ga', 'gi', 'gu', 'ge', 'go'],
+  ['za', 'ji', 'zu', 'ze', 'zo'],
+  ['da', 'di', 'du', 'de', 'do'],
+  ['ba', 'bi', 'bu', 'be', 'bo'],
+  ['pa', 'pi', 'pu', 'pe', 'po'],
 ];
 
 const YOUON_ROWS = [
-  { id: 'kya', h: 'き', k: 'キ', cells: ['kya', 'kyu', 'kyo'] },
-  { id: 'sha', h: 'し', k: 'シ', cells: ['sha', 'shu', 'sho'] },
-  { id: 'cha', h: 'ち', k: 'チ', cells: ['cha', 'chu', 'cho'] },
-  { id: 'nya', h: 'に', k: 'ニ', cells: ['nya', 'nyu', 'nyo'] },
-  { id: 'hya', h: 'ひ', k: 'ヒ', cells: ['hya', 'hyu', 'hyo'] },
-  { id: 'mya', h: 'み', k: 'ミ', cells: ['mya', 'myu', 'myo'] },
-  { id: 'rya', h: 'り', k: 'リ', cells: ['rya', 'ryu', 'ryo'] },
-  { id: 'gya', h: 'ぎ', k: 'ギ', cells: ['gya', 'gyu', 'gyo'] },
-  { id: 'ja', h: 'じ', k: 'ジ', cells: ['ja', 'ju', 'jo'] },
-  { id: 'bya', h: 'び', k: 'ビ', cells: ['bya', 'byu', 'byo'] },
-  { id: 'pya', h: 'ぴ', k: 'ピ', cells: ['pya', 'pyu', 'pyo'] },
+  ['kya', 'kyu', 'kyo'],
+  ['sha', 'shu', 'sho'],
+  ['cha', 'chu', 'cho'],
+  ['nya', 'nyu', 'nyo'],
+  ['hya', 'hyu', 'hyo'],
+  ['mya', 'myu', 'myo'],
+  ['rya', 'ryu', 'ryo'],
+  ['gya', 'gyu', 'gyo'],
+  ['ja', 'ju', 'jo'],
+  ['bya', 'byu', 'byo'],
+  ['pya', 'pyu', 'pyo'],
 ];
 
 const HIRA = {
@@ -92,64 +92,28 @@ const KATA = {
   pya: 'ピャ', pyu: 'ピュ', pyo: 'ピョ',
 };
 
-const ROMAJI = {
-  a: 'a', i: 'i', u: 'u', e: 'e', o: 'o',
-  ka: 'ka', ki: 'ki', ku: 'ku', ke: 'ke', ko: 'ko',
-  sa: 'sa', shi: 'shi', su: 'su', se: 'se', so: 'so',
-  ta: 'ta', chi: 'chi', tsu: 'tsu', te: 'te', to: 'to',
-  na: 'na', ni: 'ni', nu: 'nu', ne: 'ne', no: 'no',
-  ha: 'ha', hi: 'hi', fu: 'fu', he: 'he', ho: 'ho',
-  ma: 'ma', mi: 'mi', mu: 'mu', me: 'me', mo: 'mo',
-  ya: 'ya', yu: 'yu', yo: 'yo',
-  ra: 'ra', ri: 'ri', ru: 'ru', re: 're', ro: 'ro',
-  wa: 'wa', wo: 'wo', n: 'n',
-  ga: 'ga', gi: 'gi', gu: 'gu', ge: 'ge', go: 'go',
-  za: 'za', ji: 'ji', zu: 'zu', ze: 'ze', zo: 'zo',
-  da: 'da', di: 'di', du: 'du', de: 'de', do: 'do',
-  ba: 'ba', bi: 'bi', bu: 'bu', be: 'be', bo: 'bo',
-  pa: 'pa', pi: 'pi', pu: 'pu', pe: 'pe', po: 'po',
-  kya: 'kya', kyu: 'kyu', kyo: 'kyo',
-  sha: 'sha', shu: 'shu', sho: 'sho',
-  cha: 'cha', chu: 'chu', cho: 'cho',
-  nya: 'nya', nyu: 'nyu', nyo: 'nyo',
-  hya: 'hya', hyu: 'hyu', hyo: 'hyo',
-  mya: 'mya', myu: 'myu', myo: 'myo',
-  rya: 'rya', ryu: 'ryu', ryo: 'ryo',
-  gya: 'gya', gyu: 'gyu', gyo: 'gyo',
-  ja: 'ja', ju: 'ju', jo: 'jo',
-  bya: 'bya', byu: 'byu', byo: 'byo',
-  pya: 'pya', pyu: 'pyu', pyo: 'pyo',
-};
-
 export const CHARTS = {
   seion: {
-    id: 'seion',
     name: '清音',
     rows: SEION_ROWS,
   },
   dakuon: {
-    id: 'dakuon',
     name: '濁音',
     rows: DAKUON_ROWS,
   },
   youon: {
-    id: 'youon',
     name: '拗音',
     rows: YOUON_ROWS,
   },
+  all: { name: '全部' },
 };
 
-export const CHART_ORDER = ['seion', 'dakuon', 'youon'];
-export const RANGE_ORDER = ['seion', 'dakuon', 'youon', 'all'];
+const CHART_ORDER = ['seion', 'dakuon', 'youon'];
+export const RANGE_ORDER = [...CHART_ORDER, 'all'];
 
-CHARTS.all = {
-  id: 'all',
-  name: '全部',
-};
-
-export function glyphFor(key, script) {
+function glyphFor(key, script) {
   if (script === 'kata') return KATA[key];
-  if (script === 'roma') return ROMAJI[key];
+  if (script === 'roma') return key;
   return HIRA[key];
 }
 
@@ -167,18 +131,14 @@ export function chartCells(chartId) {
   const cells = [];
   ids.forEach((id) => {
     const chart = CHARTS[id];
-    chart.rows.forEach((row, rowIndex) => {
-      row.cells.forEach((key, colIndex) => {
+    chart.rows.forEach((row) => {
+      row.forEach((key) => {
         if (!key) return;
         cells.push({
           id: `${id}-${key}`,
           key,
           hira: HIRA[key],
-          kata: KATA[key],
-          romaji: ROMAJI[key],
-          chartId: id,
-          rowIndex,
-          colIndex,
+          romaji: key,
         });
       });
     });

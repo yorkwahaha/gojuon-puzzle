@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  MAX_SNAPSHOT_BYTES,
-  MemoryStore,
   createSession,
-  handleClassroomRequest,
   joinStudent,
   putSnapshot,
   sanitizeSnapshot,
@@ -103,62 +100,12 @@ test('stale snapshot revisions cannot overwrite newer state', () => {
   assert.deepEqual(session.snapshot.placed, ['new']);
 });
 
-test('expired room code can be reclaimed only through the internal explicit-create path', async () => {
-  const store = new MemoryStore();
-  await store.create(createSession(0, {code: 'ABCD'}));
-
-  const request = new Request('https://example.test/rooms/ABCD', {method: 'POST'});
-  const response = await handleClassroomRequest(
-    request,
-    store,
-    4 * 60 * 60 * 1000,
-    {allowExplicitCreate: true}
-  );
-  assert.equal(response.status, 201);
-});
-
-test('classroom core rejects public explicit room creation by default', async () => {
-  const store = new MemoryStore();
-  const response = await handleClassroomRequest(
-    new Request('https://example.test/rooms/ABCD', {method: 'POST'}),
-    store,
-    5_000_000
-  );
-  assert.equal(response.status, 404);
-});
-
 test('room expires exactly at the configured TTL boundary', () => {
   const session = createSession(10_000, {code: 'ABCD'});
   assert.equal(
     putSnapshot(session, 'wrong-token', {phase: 'play'}, 10_000 + 4 * 60 * 60 * 1000).error,
     'not_found'
   );
-});
-
-test('snapshot body limit counts UTF-8 bytes', async () => {
-  const now = 4_000_000;
-  const store = new MemoryStore();
-  const session = createSession(now, {code: 'ABCD'});
-  const {studentToken} = joinStudent(session, now);
-  await store.create(session);
-
-  const body = JSON.stringify({
-    phase: 'play',
-    revision: 1,
-    config: {shape: 'jigsaw'},
-    padding: '界'.repeat(Math.ceil(MAX_SNAPSHOT_BYTES / 3) + 100),
-  });
-
-  const response = await handleClassroomRequest(new Request(
-    'https://example.test/rooms/ABCD/snapshot',
-    {
-      method: 'PUT',
-      headers: {Authorization: `Bearer ${studentToken}`},
-      body,
-    }
-  ), store, now + 1);
-
-  assert.equal(response.status, 413);
 });
 
 test('public callers cannot create a chosen room code directly', async () => {

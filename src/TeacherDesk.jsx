@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import PlayBoard from './PlayBoard.jsx';
-import LessonSetup, { fittedSize } from './LessonSetup.jsx';
+import LessonSetup from './LessonSetup.jsx';
+import { fittedSize } from './lesson.js';
 import { CHARTS } from './kana.js';
 import { BOARD_SIZES } from './grid.js';
 import { MODE_BY_ID, SHAPE_CHOICES, modeIdOf } from './modes.js';
@@ -8,29 +9,23 @@ import { puzzleById } from './puzzleImages.js';
 import {
   createRoom,
   endRoom,
-  isStudentOnline,
-  lessonParams,
-  linksFor,
   parseLesson,
   parseRoomFromUrl,
   readTeacherSession,
+  studentLink,
   subscribeRoom,
 } from './room.js';
 
-function setTeacherUrl(room, lesson) {
+function setTeacherUrl(room) {
   const url = new URL(window.location.href);
   url.hash = '';
   url.search = '';
   if (room) url.searchParams.set('room', room);
-  if (lesson) {
-    for (const [key, value] of lessonParams(lesson)) url.searchParams.set(key, value);
-  }
   window.history.replaceState({}, '', url);
 }
 
-function EndClassControls({ ended, onEnd }) {
+function EndClassControls({ pending, onEnd }) {
   const [armed, setArmed] = useState(false);
-  if (ended) return null;
   if (!armed) {
     return (
       <button className="pref" type="button" onClick={() => setArmed(true)}>
@@ -40,22 +35,21 @@ function EndClassControls({ ended, onEnd }) {
   }
   return (
     <div className="end-confirm">
-      <p>學生畫面會立刻鎖住，這次教室也會作廢。</p>
-      <button className="start-btn" type="button" onClick={onEnd}>確定結束</button>
-      <button className="pref" type="button" onClick={() => setArmed(false)}>取消</button>
+      <p>學生畫面會在下次同步時鎖定。</p>
+      <button className="start-btn" type="button" onClick={onEnd} disabled={pending}>確定結束</button>
+      <button className="pref" type="button" onClick={() => setArmed(false)} disabled={pending}>取消</button>
     </div>
   );
 }
 
 export default function TeacherDesk() {
-  const boot = parseRoomFromUrl();
-  const bootLesson = parseLesson();
-  const bootMode = bootLesson ? bootLesson.modeId.split('-') : [];
-  const stored = readTeacherSession();
-  const [room, setRoom] = useState(() => {
-    if (stored && (!boot.room || stored.code === boot.room)) return stored.code;
-    return boot.room;
+  const [session, setSession] = useState(() => {
+    const { room } = parseRoomFromUrl();
+    const stored = readTeacherSession();
+    return stored && (!room || stored.code === room) ? stored : null;
   });
+  const [bootLesson] = useState(() => session?.lesson || parseLesson());
+  const bootMode = bootLesson ? bootLesson.modeId.split('-') : [];
   const [boardId, setBoardId] = useState(bootMode[0] || 'kata');
   const [pieceId, setPieceId] = useState(bootMode[1] || 'hira');
   const [chartId, setChartId] = useState(bootLesson?.chartId || 'seion');
@@ -69,35 +63,36 @@ export default function TeacherDesk() {
   const [live, setLive] = useState(null);
   const [copied, setCopied] = useState(false);
   const [roomError, setRoomError] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [pending, setPending] = useState(false);
+  const room = session?.code;
   const copyTimer = useRef(null);
   const lesson = useMemo(() => ({
     modeId: modeIdOf(boardId, pieceId),
     chartId,
-    puzzleId,
+    puzzleId: puzzleId.split('/').pop(),
     sizeId,
     shape,
   }), [boardId, pieceId, chartId, puzzleId, sizeId, shape]);
-  const assignedPuzzle = puzzleById(puzzleId);
-  const livePuzzle = puzzleById(live?.config?.puzzleId);
-  const liveMode = MODE_BY_ID[live?.config?.modeId];
+  const assigned = session?.lesson;
+  const livePuzzle = live?.config && puzzleById(live.config.puzzleId);
+  const liveModeId = live?.config?.modeId;
+  const liveMode = Object.hasOwn(MODE_BY_ID, liveModeId) ? MODE_BY_ID[liveModeId] : null;
   const liveSize = BOARD_SIZES.find((item) => item.id === live?.config?.sizeId);
   const liveShape = SHAPE_CHOICES.find((item) => item.id === (live?.config?.shape || 'jigsaw'));
-  const studentOnline = isStudentOnline(live);
-  const sessionOk = Boolean(room && readTeacherSession()?.code === room);
+  const studentOnline = live?.studentConnected;
+  const canInvite = Boolean(session?.inviteToken && !live?.ended
+    && live?.error !== 'not_found' && live?.error !== 'unauthorized');
 
   useEffect(() => () => {
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
   }, []);
 
   useEffect(() => {
-    if (!room || !sessionOk) return undefined;
-    return subscribeRoom(room, setLive);
-  }, [room, sessionOk]);
-
-  useEffect(() => {
-    if (!room || !sessionOk) return;
-    setTeacherUrl(room, lesson);
-  }, [room, sessionOk, lesson]);
+    if (!session) return undefined;
+    setTeacherUrl(session.code);
+    return subscribeRoom(session, (next) => setLive((current) => current?.ended ? current : next));
+  }, [session]);
 
   function pickChart(id) {
     setChartId(id);
@@ -116,52 +111,57 @@ export default function TeacherDesk() {
   }
 
   async function copyStudentLink() {
-    if (!room) return;
-    const { student } = linksFor(room, lesson);
+    if (!canInvite) return;
+    const student = studentLink(session);
     try {
       await navigator.clipboard.writeText(student);
     } catch {
       window.prompt('複製學生連結', student);
+      return;
     }
     setCopied(true);
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
   }
 
-  async function openRoom(forceNew) {
+  async function openRoom() {
+    if (pending) return;
+    setPending(true);
     setRoomError('');
     try {
-      if (!forceNew) {
-        const existing = readTeacherSession();
-        if (existing) {
-          setRoom(existing.code);
-          setLive({ phase: 'empty', heartbeat: 0 });
-          return;
-        }
-      }
-      const code = await createRoom();
-      setRoom(code);
-      setLive({ phase: 'empty', heartbeat: 0 });
+      const next = await createRoom(lesson);
+      setLive(null);
+      setCopied(false);
+      setSession(next);
+      setEditing(false);
     } catch {
       setRoomError('教室沒有開成，請確認網路後再試一次。');
+    } finally {
+      setPending(false);
     }
   }
 
   async function confirmEnd() {
-    if (!room) return;
+    if (!session || pending) return;
+    setPending(true);
+    setRoomError('');
     try {
-      await endRoom(room);
+      await endRoom(session);
+      setLive((current) => ({ ...current, ended: true }));
     } catch {
       setRoomError('結束失敗，請再試一次。');
+    } finally {
+      setPending(false);
     }
   }
 
-  async function startFresh() {
+  function startFresh() {
     setRoomError('');
-    await openRoom(true);
+    setEditing(true);
   }
 
-  if (room && sessionOk && (live?.phase === 'play' || live?.phase === 'review' || live?.phase === 'done') && live?.config?.seed != null && liveMode && !live?.ended) {
+  if (session && !editing && (live?.phase === 'play' || live?.phase === 'review' || live?.phase === 'done')
+      && live?.config?.seed != null && liveMode && Object.hasOwn(CHARTS, live.config.chartId) && !live.ended) {
     return (
       <div className="app is-play">
         <div className="grain" />
@@ -171,6 +171,7 @@ export default function TeacherDesk() {
             ? <p className="watch-offline">學生暫時離線</p>
             : null}
         <PlayBoard
+          key={JSON.stringify(live.config)}
           config={{
             modeId: live.config.modeId,
             chartId: live.config.chartId,
@@ -181,19 +182,21 @@ export default function TeacherDesk() {
           }}
           spectate
           liveState={live}
-          onCopyLink={copyStudentLink}
+          onCopyLink={canInvite ? copyStudentLink : undefined}
         />
         <div className="teacher-end-bar">
-          <EndClassControls ended={Boolean(live?.ended)} onEnd={confirmEnd} />
+          {roomError ? <p className="watch-error" role="alert">{roomError}</p> : null}
+          <EndClassControls pending={pending} onEnd={confirmEnd} />
         </div>
       </div>
     );
   }
 
-  if (room && sessionOk) {
+  if (session && !editing) {
     const waiting = !live || live.phase === 'empty' || !live.phase;
     const inLobby = live?.phase === 'lobby' && !live?.ended;
     const ended = Boolean(live?.ended);
+    const unavailable = live?.error === 'not_found' || live?.error === 'unauthorized';
     return (
       <div className="app is-home">
         <div className="grain" />
@@ -203,7 +206,7 @@ export default function TeacherDesk() {
             <h1>教室 {room}</h1>
             <p className="home-mode">
               {ended
-                ? '這堂課已結束。學生畫面已鎖定。'
+                ? '這堂課已結束。學生畫面會在下次同步時鎖定。'
                 : live?.error === 'offline'
                   ? '教室轉送連不上，請檢查網路。'
                   : live?.error === 'unauthorized'
@@ -211,43 +214,24 @@ export default function TeacherDesk() {
                   : live?.error === 'not_found'
                     ? '教室已過期，請重新開一間。'
                     : waiting
-                      ? '選好這一關，再把連結傳給學生。'
+                      ? '等待學生開啟邀請連結。'
                       : studentOnline
                         ? '學生已進來，還沒開始。'
                         : '學生暫時離線。'}
             </p>
-            {ended ? null : (
-              <>
-                <p className="watch-lobby">
-                  學生將玩 {CHARTS[chartId]?.name}
-                  {' · '}
-                  {MODE_BY_ID[lesson.modeId]?.title}
-                  {' · '}
-                  {SHAPE_CHOICES.find((item) => item.id === shape)?.label}
-                  {' · '}
-                  {BOARD_SIZES.find((item) => item.id === sizeId)?.label}
-                  {' · '}
-                  {assignedPuzzle.name}
-                </p>
-                <LessonSetup
-                  chartId={chartId}
-                  boardId={boardId}
-                  pieceId={pieceId}
-                  shape={shape}
-                  sizeId={sizeId}
-                  puzzleId={puzzleId}
-                  onChart={pickChart}
-                  onBoard={pickBoard}
-                  onPiece={pickPiece}
-                  onShape={setShape}
-                  onSize={setSizeId}
-                  onPuzzle={setPuzzleId}
-                />
-                <p className="watch-url">{linksFor(room, lesson).student}</p>
-                <p className="watch-hint">貼進 Zoom 即可。學生不能改關卡和圖片。改了選項之後，要把新連結再傳一次。</p>
-              </>
-            )}
-            {inLobby ? (
+            {assigned ? (
+              <p className="watch-lobby">
+                {CHARTS[assigned.chartId]?.name}
+                {' · '}
+                {MODE_BY_ID[assigned.modeId]?.title}
+                {' · '}
+                {SHAPE_CHOICES.find((item) => item.id === assigned.shape)?.label}
+                {' · '}
+                {BOARD_SIZES.find((item) => item.id === assigned.sizeId)?.label}
+                {' · '}
+                {puzzleById(assigned.puzzleId).name}
+              </p>
+            ) : inLobby ? (
               <p className="watch-lobby">
                 {liveMode?.title || '選關中'}
                 {liveShape ? ` · ${liveShape.label}` : ''}
@@ -257,15 +241,21 @@ export default function TeacherDesk() {
                 {livePuzzle ? ` · ${livePuzzle.name}` : ''}
               </p>
             ) : null}
-            {roomError ? <p className="watch-error">{roomError}</p> : null}
+            {canInvite ? (
+              <>
+                <p className="watch-url">{studentLink(session)}</p>
+                <p className="watch-hint">請把完整連結傳給學生。若要更換課程，請新開一間並傳送新連結。</p>
+              </>
+            ) : !ended && !unavailable ? <p className="watch-hint">要邀請新學生，請新開一間教室。</p> : null}
+            {roomError ? <p className="watch-error" role="alert">{roomError}</p> : null}
             <div className="watch-actions">
-              {ended ? null : (
+              {canInvite ? (
                 <button className="start-btn" type="button" onClick={copyStudentLink}>
                   {copied ? '已複製' : '複製學生連結'}
                 </button>
-              )}
-              <EndClassControls ended={ended} onEnd={confirmEnd} />
-              <button className="pref" type="button" onClick={startFresh}>新開一間</button>
+              ) : null}
+              {!ended && !unavailable ? <EndClassControls pending={pending} onEnd={confirmEnd} /> : null}
+              <button className="pref" type="button" onClick={startFresh} disabled={pending}>新開一間</button>
             </div>
           </section>
         </main>
@@ -295,9 +285,10 @@ export default function TeacherDesk() {
             onSize={setSizeId}
             onPuzzle={setPuzzleId}
           />
-          {roomError ? <p className="watch-error">{roomError}</p> : null}
+          {roomError ? <p className="watch-error" role="alert">{roomError}</p> : null}
           <div className="watch-actions">
-            <button className="start-btn" type="button" onClick={() => openRoom(false)}>開啟教室</button>
+            <button className="start-btn" type="button" onClick={openRoom} disabled={pending}>開啟教室</button>
+            {editing ? <button className="pref" type="button" onClick={() => { setEditing(false); setRoomError(''); }} disabled={pending}>取消</button> : null}
           </div>
         </section>
       </main>

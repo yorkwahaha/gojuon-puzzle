@@ -1,88 +1,56 @@
-import {ROOM_TTL_MS, generateCode, handleClassroomRequest, sessionExpired} from './classroom-core.mjs';
-
-function durableStore(room) {
-  return {
-    async create(session) {
-      room.session = session;
-      await room.ctx.storage.put('session', session);
-      await room.ctx.storage.setAlarm?.(session.createdAt + ROOM_TTL_MS);
-      return session;
-    },
-    async get(code) {
-      if (!room.session || room.session.code !== code) return null;
-      return room.session;
-    },
-    async save(session) {
-      room.session = session;
-      await room.ctx.storage.put('session', session);
-      return session;
-    },
-    async purge(now) {
-      if (!room.session || !sessionExpired(room.session, now)) return;
-      room.session = null;
-      await room.ctx.storage.delete?.('session');
-    },
-  };
-}
+import {normalizeLesson} from '../src/lesson.js';
+import {bearer, generateCode, handleClassroomRequest, json, preflight, readJson, roomRoute, sessionExpired} from './classroom-core.mjs';
 
 export class ClassroomRoom {
   constructor(state) {
-    this.ctx = state;
-    this.session = null;
-    this.loaded = false;
+    this.storage = state.storage;
   }
 
-  async load() {
-    if (this.loaded) return;
-    this.session = await this.ctx.storage.get('session') || null;
-    this.loaded = true;
-  }
-
-  async fetch(request) {
-    await this.load();
-    return handleClassroomRequest(request, durableStore(this), Date.now(), {allowExplicitCreate: true});
+  fetch(request) {
+    return handleClassroomRequest(request, this.storage);
   }
 
   async alarm() {
-    await this.load();
-    if (!this.session) return;
-    if (sessionExpired(this.session, Date.now())) {
-      this.session = null;
-      await this.ctx.storage.deleteAll();
-      return;
-    }
-    await this.ctx.storage.setAlarm(this.session.createdAt + ROOM_TTL_MS);
+    const session = await this.storage.get('session');
+    if (sessionExpired(session, Date.now())) await this.storage.deleteAll();
   }
 }
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === 'POST' && url.pathname.replace(/\/+$/, '') === '/rooms') {
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        const code = generateCode();
-        const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
-        const createUrl = new URL(request.url);
-        createUrl.pathname = `/rooms/${code}`;
-        const response = await stub.fetch(new Request(createUrl, {method: 'POST', headers: request.headers}));
-        if (response.status !== 409) return response;
-      }
-      return new Response(JSON.stringify({error: 'busy'}), {
-        status: 503,
-        headers: {'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*'},
-      });
+    const {path, code, action} = roomRoute(request);
+    const {method} = request;
+    if (method === 'OPTIONS') return preflight();
+
+    const creating = method === 'POST' && path === '/rooms';
+    const expected = {'': 'GET', '/join': 'POST', '/snapshot': 'PUT', '/end': 'POST'};
+    if (!creating && (!code || method !== expected[action])) return json(404, {error: 'not_found'});
+    if (!creating && !bearer(request)) {
+      return action === '/join' ? json(403, {error: 'invalid_invite'}) : json(401, {error: 'unauthorized'});
     }
-    if (request.method === 'POST' && /^\/rooms\/[A-HJ-NP-Z2-9]{4}\/?$/.test(url.pathname)) {
-      return new Response(JSON.stringify({error: 'not_found'}), {
-        status: 404,
-        headers: {'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*'},
-      });
+
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const {success} = await env.ROOM_LIMIT.limit({
+      key: ip,
+      delta: creating ? 50 : action === '/join' ? 5 : 1,
+    });
+    if (!success) return json(429, {error: 'rate_limited'}, {'Retry-After': '60'});
+
+    const room = (id) => env.ROOMS.get(env.ROOMS.idFromName(id));
+    if (!creating) return room(code).fetch(request);
+
+    const parsed = await readJson(request);
+    if (parsed.error) return parsed.error;
+    const lesson = normalizeLesson(parsed.value);
+    if (!lesson) return json(400, {error: 'invalid_lesson'});
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const url = new URL(request.url);
+      const nextCode = generateCode();
+      url.pathname = `/rooms/${nextCode}`;
+      const response = await room(nextCode).fetch(new Request(url, {method: 'POST', body: JSON.stringify(lesson)}));
+      if (response.status !== 409) return response;
     }
-    const match = url.pathname.match(/^\/rooms\/([A-HJ-NP-Z2-9]{4})(?:\/|$)/);
-    if (!match) {
-      return handleClassroomRequest(request, durableStore({ctx: {storage: {get: async () => null, put: async () => {}}}, session: null}));
-    }
-    const stub = env.ROOMS.get(env.ROOMS.idFromName(match[1]));
-    return stub.fetch(request);
+    return json(503, {error: 'busy'});
   },
 };

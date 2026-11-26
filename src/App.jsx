@@ -1,47 +1,95 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import PlayBoard from './PlayBoard.jsx';
-import LessonSetup, { fittedSize } from './LessonSetup.jsx';
+import LessonSetup from './LessonSetup.jsx';
+import { fittedSize } from './lesson.js';
 import { BOARD_SIZES, sizeCount } from './grid.js';
 import { modeIdOf, MODE_BY_ID } from './modes.js';
 import { PUZZLES, puzzleById } from './puzzleImages.js';
 import { playBgm, setMuted, setBgmMuted, stopBgm, unlockAudio } from './audio.js';
-import { closePuzzle, formatTime, getLevelRecords, getWeakest, loadPrefs, savePrefs } from './storage.js';
+import { closePuzzle, formatTime, getLevelRecords, getWeakest, isPuzzleClear, loadPrefs, savePrefs } from './storage.js';
 import {
   HEARTBEAT_MS,
-  isRoomEnded,
   lobbySnapshot,
   parseLesson,
   parseRoomFromUrl,
   patchRoom,
 } from './room.js';
 
-function isPuzzleClear(levelTimes, puzzleId) {
-  return Object.keys(levelTimes[puzzleId] || {}).length > 0;
-}
-
 function ClassroomLock({ title, message }) {
   return (
-    <div className="class-lock" role="alertdialog" aria-modal="true" aria-labelledby="class-lock-title">
+    <div className="class-lock" role="alert">
       <span className="class-lock-seal">鎖</span>
-      <h2 id="class-lock-title">{title}</h2>
+      <h2>{title}</h2>
       <p>{message}</p>
     </div>
   );
 }
 
-function ClassroomReconnect() {
+function ClassroomReconnect({ occupied }) {
   return (
     <div className="class-lock" role="status" aria-live="polite">
       <span className="class-lock-seal">待</span>
-      <h2>正在接回教室</h2>
-      <p>座位還在保留，此頁會自動重試。若你剛關掉分頁，稍候就會進來；若已有別的學生在線，請等對方離開，或請老師另開一間。</p>
+      <h2>{occupied ? '教室已有學生' : '正在連接教室'}</h2>
+      <p>{occupied ? '此頁會自動重試。請等對方離開，或請老師另開一間。' : '正在確認邀請，此頁會自動重試。'}</p>
     </div>
   );
 }
 
 export default function App() {
-  const boot = parseRoomFromUrl();
-  const lesson = boot.room ? parseLesson() : null;
+  const [{ room, invite }] = useState(() => parseRoomFromUrl());
+  return room ? <ClassroomGame room={room} invite={invite} /> : <Game />;
+}
+
+const LOCK_MESSAGES = {
+  ended: ['老師已結束本次課程', '請向老師取得下一堂課的邀請連結。'],
+  not_found: ['教室已過期', '請老師重新開啟教室，再用新的連結進來。'],
+  invalid_invite: ['邀請連結無效', '請老師傳送完整的新教室連結。'],
+};
+
+function ClassroomGame({ room, invite }) {
+  const [joined, setJoined] = useState(null);
+  const [error, setError] = useState('');
+  const lockedMessage = Object.hasOwn(LOCK_MESSAGES, error) ? LOCK_MESSAGES[error] : null;
+
+  const pushLive = useCallback(async (payload) => {
+    try {
+      const result = await patchRoom(room, invite, payload);
+      setJoined((current) => current || { lesson: result.lesson || (!invite ? parseLesson() : null) });
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [invite, room]);
+
+  useEffect(() => {
+    if (lockedMessage) return undefined;
+    void pushLive({ phase: 'lobby' });
+    const id = window.setInterval(() => void pushLive({}), HEARTBEAT_MS);
+    return () => window.clearInterval(id);
+  }, [lockedMessage, pushLive]);
+
+  if (lockedMessage) {
+    return (
+      <div className="app is-home">
+        <div className="grain" />
+        <ClassroomLock title={lockedMessage[0]} message={lockedMessage[1]} />
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {joined ? (
+        <div {...(error === 'occupied' ? { inert: '' } : {})}>
+          <Game room={room} lesson={joined.lesson} pushLive={pushLive} />
+        </div>
+      ) : null}
+      {!joined || error === 'occupied' ? <ClassroomReconnect occupied={error === 'occupied'} /> : null}
+    </>
+  );
+}
+
+function Game({ room, lesson, pushLive }) {
   const lessonMode = lesson ? lesson.modeId.split('-') : [];
   const [screen, setScreen] = useState('home');
   const [boardId, setBoardId] = useState(lessonMode[0] || 'kata');
@@ -58,16 +106,8 @@ export default function App() {
   });
   const [puzzleId, setPuzzleId] = useState(() => (lesson ? puzzleById(lesson.puzzleId).id : PUZZLES[0].id));
   const [muted, setMutedState] = useState(() => loadPrefs().muted);
+  const [audioError, setAudioError] = useState(false);
   const [seed, setSeed] = useState(1);
-  const [room] = useState(boot.room);
-  const [roomError, setRoomError] = useState('');
-  const [seatHold, setSeatHold] = useState(false);
-  const [classLock, setClassLock] = useState(() => {
-    if (boot.room && isRoomEnded(boot.room)) {
-      return { title: '老師已結束本次課程', message: '這次遊玩已經鎖定。重新整理也無法繼續。' };
-    }
-    return null;
-  });
   const puzzle = puzzleById(puzzleId);
   const modeId = modeIdOf(boardId, pieceId);
   const mode = MODE_BY_ID[modeId];
@@ -80,47 +120,16 @@ export default function App() {
   const weakest = getWeakest(3);
   const puzzleClear = isPuzzleClear(levelTimes, puzzle.id);
   const revealed = puzzleClear && !closed[puzzle.id];
-  const watching = Boolean(room) && !classLock;
+  const watching = Boolean(room);
   const playConfig = useMemo(
     () => ({ modeId, chartId, puzzle, sizeId, seed, shape }),
     [modeId, chartId, puzzle, seed, shape, sizeId]
   );
 
-  const classLockRef = useRef(classLock);
-  classLockRef.current = classLock;
-
   useEffect(() => {
-    setMuted(muted);
-  }, [muted]);
-
-  const lockClass = useCallback((kind) => {
-    stopBgm();
-    if (kind === 'ended') {
-      setClassLock({ title: '老師已結束本次課程', message: '這次遊玩已經鎖定。重新整理也無法繼續。' });
-      return;
-    }
-    if (kind === 'missing') {
-      setClassLock({ title: '教室已過期', message: '請老師重新開啟教室，再用新的連結進來。' });
-      return;
-    }
-    setClassLock({ title: '老師已結束本次課程', message: '這次遊玩已經鎖定。重新整理也無法繼續。' });
-  }, []);
-
-  const pushLive = useCallback(async (payload) => {
-    if (!room || classLockRef.current) return;
-    try {
-      const result = await patchRoom(room, payload);
-      setSeatHold(false);
-      if (result?.ended) lockClass('ended');
-    } catch (err) {
-      const code = err?.code || err?.message;
-      if (code === 'ended') lockClass('ended');
-      else if (code === 'occupied') setSeatHold(true);
-      else if (code === 'not_found') lockClass('missing');
-      else if (code === 'stale_snapshot' || code === 'unauthorized') setRoomError('教室狀態同步失敗，請重新整理後再試。');
-      else if (payload?.phase === 'lobby') setRoomError('教室連不上，請再試一次。');
-    }
-  }, [lockClass, room]);
+    setMuted(screen === 'play' && listen ? false : muted);
+  }, [listen, muted, screen]);
+  useEffect(() => stopBgm, []);
 
   function pickChart(id) {
     if (locked) return;
@@ -140,8 +149,12 @@ export default function App() {
   }
 
   function start() {
-    if (!mode || classLock) return;
-    unlockAudio();
+    if (!mode) return;
+    if (!unlockAudio() && listen) {
+      setAudioError(true);
+      return;
+    }
+    setAudioError(false);
     setBgmMuted(loadPrefs().bgmMuted);
     playBgm(puzzle.bgm);
     setSeed((Date.now() ^ Math.floor(Math.random() * 1e6)) >>> 0);
@@ -162,30 +175,9 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!watching || screen !== 'home') return undefined;
+    if (!pushLive || screen !== 'home') return;
     void pushLive(lobbySnapshot({ modeId, chartId, puzzleId, sizeId, shape }));
-    const id = window.setInterval(() => {
-      void pushLive({ heartbeat: Date.now() });
-    }, HEARTBEAT_MS);
-    return () => window.clearInterval(id);
-  }, [watching, screen, modeId, chartId, puzzleId, sizeId, shape, pushLive]);
-
-  useEffect(() => {
-    if (!watching || screen !== 'play') return undefined;
-    const id = window.setInterval(() => {
-      void pushLive({ heartbeat: Date.now() });
-    }, HEARTBEAT_MS);
-    return () => window.clearInterval(id);
-  }, [watching, screen, pushLive]);
-
-  if (classLock) {
-    return (
-      <div className="app is-home">
-        <div className="grain" />
-        <ClassroomLock title={classLock.title} message={classLock.message} />
-      </div>
-    );
-  }
+  }, [screen, modeId, chartId, puzzleId, sizeId, shape, pushLive]);
 
   if (screen === 'play') {
     return (
@@ -197,7 +189,6 @@ export default function App() {
           onLiveState={watching ? pushLive : undefined}
           onExit={leavePlay}
         />
-        {seatHold ? <ClassroomReconnect /> : null}
       </div>
     );
   }
@@ -256,7 +247,6 @@ export default function App() {
               {watching ? <span className="watch-chip">老師觀看中 · {room}</span> : null}
             </div>
           </header>
-          {roomError ? <p className="watch-error">{roomError}</p> : null}
 
           {locked ? (
             <p className="watch-hint">這一關和圖片由老師指定，直接開始即可。</p>
@@ -285,9 +275,10 @@ export default function App() {
           <button className="start-btn" type="button" onClick={start} disabled={!mode}>
             開始揭霧
           </button>
+          {listen && muted ? <p className="watch-hint">純音檔遊玩時會開啟發音。</p> : null}
+          {listen && audioError ? <p className="watch-error" role="alert">目前無法播放假名發音。請換用支援音訊的瀏覽器。</p> : null}
         </section>
       </main>
-      {seatHold ? <ClassroomReconnect /> : null}
     </div>
   );
 }

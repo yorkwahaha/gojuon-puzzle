@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CHARTS, answerOf, chartCells, glyphFor, promptOf } from './kana.js';
+import { CHARTS, answerOf, chartCells, promptOf } from './kana.js';
 import { MODE_BY_ID, speakSlotOnPlace } from './modes.js';
 import { BOARD_SIZES, sizeCount } from './grid.js';
 import {
@@ -12,7 +12,7 @@ import {
   seeded,
   shuffle,
 } from './jigsaw.js';
-import { playComplete, playPickup, playSnap, primeKana, resumeBgm, setBgmMuted, speakKana } from './audio.js';
+import { playComplete, playPickup, playSnap, primeKana, setBgmMuted, speakKana } from './audio.js';
 import { formatTime, loadPrefs, recordLevelBest, recordMistakes, savePrefs } from './storage.js';
 import { playSnapshot } from './room.js';
 import { choiceOptions, derange, topMissed, withoutHomophones } from './review.js';
@@ -127,7 +127,9 @@ export default function PlayBoard({
   const galleryAt = useRef(0);
   const wallStartedAt = useRef(Date.now());
 
-  const placedView = spectate ? new Set(liveState?.placed || []) : placed;
+  const placedView = spectate
+    ? new Set(cells.filter((item) => liveState?.placed?.includes(item.id)).map((item) => item.id))
+    : placed;
   const remaining = trayOrder.filter((cell) => !placedView.has(cell.id));
   const complete = placedView.size === cells.length && cells.length > 0;
   const selectedView = spectate ? cells.find((item) => item.id === liveState?.selected) || null : selected;
@@ -178,14 +180,13 @@ export default function PlayBoard({
     return Array.from({ length: total }, (_, index) => {
       const col = index % cols;
       const row = Math.floor(index / cols);
+      const edges = tabs ? pieceEdges(col, row, cols, rows, jig) : null;
       return {
         index,
         col,
         row,
         cell: cells[index] || null,
-        edges: tabs
-          ? pieceEdges(col, row, cols, rows, jig)
-          : { top: 0, right: 0, bottom: 0, left: 0 },
+        path: piecePath(edges, tabs),
       };
     });
   }, [cells, cols, jig, rows, tabs]);
@@ -222,14 +223,8 @@ export default function PlayBoard({
     const image = new Image();
     image.onload = () => setImgSize({ w: image.naturalWidth, h: image.naturalHeight });
     image.src = puzzle.url;
+    return () => { image.onload = null; };
   }, [puzzle.url]);
-
-  useEffect(() => {
-    if (spectate) return undefined;
-    setBgmMuted(bgmOff);
-    resumeBgm();
-    return undefined;
-  }, [bgmOff, spectate]);
 
   useEffect(() => () => {
     if (wrongTimer.current) window.clearTimeout(wrongTimer.current);
@@ -245,18 +240,26 @@ export default function PlayBoard({
     if (!track) return undefined;
     const measure = () => {
       setTrayScroll({
-        left: track.scrollLeft,
+        left: Math.max(0, Math.min(track.scrollLeft, track.scrollWidth - track.clientWidth)),
         span: Math.max(track.scrollWidth, 1),
         view: Math.max(track.clientWidth, 1),
       });
+    };
+    const wheel = (event) => {
+      if (event.ctrlKey || track.scrollWidth <= track.clientWidth) return;
+      event.preventDefault();
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? track.clientWidth : 1;
+      track.scrollLeft += (event.deltaY + event.deltaX) * scale;
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(track);
     track.addEventListener('scroll', measure, { passive: true });
+    track.addEventListener('wheel', wheel, { passive: false });
     return () => {
       observer.disconnect();
       track.removeEventListener('scroll', measure);
+      track.removeEventListener('wheel', wheel);
     };
   }, [remaining.length]);
 
@@ -330,7 +333,7 @@ export default function PlayBoard({
   }
 
   function pickReviewLeft(id) {
-    if (spectate) return;
+    if (spectate || reviewWrong) return;
     const item = cells.find((cellData) => cellData.id === id);
     if (item) speak(item);
     if (reviewRight) {
@@ -349,7 +352,7 @@ export default function PlayBoard({
   }
 
   function pickReviewRight(id) {
-    if (spectate) return;
+    if (spectate || reviewWrong) return;
     if (reviewLeft) {
       if (id === reviewLeft) {
         setMatched((prev) => (prev.includes(id) ? prev : [...prev, id]));
@@ -366,7 +369,7 @@ export default function PlayBoard({
   }
 
   function pickReviewChoice(id) {
-    if (spectate || !reviewItems?.[0]) return;
+    if (spectate || reviewWrong || matched.length || !reviewItems?.[0]) return;
     setChoicePick(id);
     if (id === reviewItems[0].id) {
       setMatched([id]);
@@ -422,9 +425,9 @@ export default function PlayBoard({
     }, 400);
   }
 
-  function onSlotClick(slot) {
+  function onSlotClick(event, slot) {
     if (spectate) return;
-    if (slot.cell && ignoreSlotClick.current === slot.cell.id) {
+    if (event.detail > 0 && slot.cell && ignoreSlotClick.current === slot.cell.id) {
       ignoreSlotClick.current = null;
       if (ignoreSlotTimer.current) {
         window.clearTimeout(ignoreSlotTimer.current);
@@ -494,23 +497,21 @@ export default function PlayBoard({
     playPickup();
     primeKana(pan.cell.key);
     setSelected(pan.cell);
-    setDragging({ cell: pan.cell, x: point.clientX, y: point.clientY });
+    setDragging(pan.cell);
   }
 
   function onPiecePointerDown(event, cellData) {
-    if (spectate) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (spectate || panRef.current || event.button !== 0) return;
     event.stopPropagation();
-    unbindPiecePointer(panRef.current);
     const track = trackRef.current;
     const pan = {
-      type: event.pointerType === 'mouse' ? 'piece' : 'pending',
+      type: 'pending',
       pointerId: event.pointerId,
       cell: cellData,
       x: event.clientX,
       y: event.clientY,
       moved: false,
-      wasSelected: selected?.id === cellData.id,
+      previousSelection: selected,
       focusSlot,
       scroll: track?.scrollLeft || 0,
     };
@@ -520,21 +521,17 @@ export default function PlayBoard({
     window.addEventListener('pointermove', pan.move, { capture: true, passive: false });
     window.addEventListener('pointerup', pan.up, { capture: true });
     window.addEventListener('pointercancel', pan.up, { capture: true });
-    if (pan.type !== 'piece') return;
+    if (event.pointerType !== 'mouse') return;
     event.preventDefault();
-    placeGhost(event.clientX, event.clientY);
-    playPickup();
-    primeKana(cellData.key);
-    setSelected(cellData);
-    setDragging({ cell: cellData, x: event.clientX, y: event.clientY });
+    beginPieceDrag(pan, event);
   }
 
-  function onPieceKeyDown(event, cellData) {
-    if (spectate || (event.key !== 'Enter' && event.key !== ' ')) return;
-    event.preventDefault();
+  function onPieceClick(event, cellData) {
+    if (spectate || event.detail !== 0) return;
     playPickup();
     primeKana(cellData.key);
-    setSelected((current) => current?.id === cellData.id ? null : cellData);
+    if (focusSlot) place(cellData, focusSlot);
+    else setSelected((current) => current?.id === cellData.id ? null : cellData);
   }
 
   function onPiecePointerMove(event) {
@@ -581,13 +578,13 @@ export default function PlayBoard({
     setDragging(null);
     setHotSlotId(null);
     if (pan.type === 'tray') return;
+    if (event.type === 'pointercancel') {
+      setSelected(pan.previousSelection);
+      return;
+    }
     if (pan.type === 'pending') {
       playPickup();
       primeKana(pan.cell.key);
-    }
-    if (event.type === 'pointercancel') {
-      setSelected(pan.cell);
-      return;
     }
     const id = slotIdAt(event.clientX, event.clientY);
     const slotCell = cells.find((item) => item.id === id);
@@ -601,7 +598,7 @@ export default function PlayBoard({
       armSlotClickGuard(pan.focusSlot.id);
       return;
     }
-    if (!pan.moved && pan.wasSelected) setSelected(null);
+    if (!pan.moved && pan.previousSelection?.id === pan.cell.id) setSelected(null);
     else setSelected(pan.cell);
   }
 
@@ -641,21 +638,18 @@ export default function PlayBoard({
   }
 
   function onTrackPointerDown(event) {
-    if (event.target.closest('.chip')) return;
-    if (panRef.current && panRef.current.type !== 'pan') return;
+    if (event.target.closest('.chip') || panRef.current || event.button !== 0) return;
     const track = trackRef.current;
     if (!track) return;
     const pan = {
       type: 'pan',
       pointerId: event.pointerId,
       x: event.clientX,
-      y: event.clientY,
       scroll: track.scrollLeft,
     };
     pan.up = (next) => {
       if (panRef.current !== pan || next.pointerId !== pan.pointerId) return;
-      window.removeEventListener('pointerup', pan.up, { capture: true });
-      window.removeEventListener('pointercancel', pan.up, { capture: true });
+      unbindPiecePointer(pan);
       panRef.current = null;
     };
     panRef.current = pan;
@@ -681,14 +675,8 @@ export default function PlayBoard({
     pan.up?.(event);
   }
 
-  function onTrackWheel(event) {
-    const track = trackRef.current;
-    if (!track) return;
-    event.preventDefault();
-    track.scrollLeft += event.deltaY + event.deltaX;
-  }
-
-  const draggingSlot = dragging ? slots.find((item) => item.cell?.id === dragging.cell.id) : null;
+  const slotById = useMemo(() => new Map(slots.filter((slot) => slot.cell).map((slot) => [slot.cell.id, slot])), [slots]);
+  const draggingSlot = dragging ? slotById.get(dragging.id) : null;
   const fontScale = mode.answer === 'roma' || mode.prompt === 'roma'
     ? Math.max(11, Math.min(cell * 0.28, 22))
     : Math.max(14, Math.min(cell * 0.38, 32));
@@ -705,7 +693,7 @@ export default function PlayBoard({
         <defs>
           {slots.map((slot) => (
             <clipPath key={slot.index} id={`jig-${slot.index}`} clipPathUnits="objectBoundingBox">
-              <path d={piecePath(slot.edges, tabs)} />
+              <path d={slot.path} />
             </clipPath>
           ))}
         </defs>
@@ -757,7 +745,7 @@ export default function PlayBoard({
         </div>
       </header>
 
-      <div className="stage" ref={stageRef} {...(reviewing ? { inert: '' } : {})}>
+      <div className="stage" ref={stageRef} {...(reviewing || doneView ? { inert: '' } : {})}>
         <div
           className="board-frame"
           style={{
@@ -777,9 +765,8 @@ export default function PlayBoard({
               <button
                 key={slot.index}
                 type="button"
-                disabled={isFiller}
+                disabled={isPlaced || spectate}
                 data-slot-id={slot.cell?.id || ''}
-                data-key={slot.cell?.key || ''}
                 className={[
                   'slot',
                   isPlaced ? 'is-placed' : '',
@@ -791,7 +778,7 @@ export default function PlayBoard({
                   zIndex: doneView ? 1 : (isPlaced ? 24 : 2) + slot.row + slot.col,
                   fontSize: fontScale,
                 }}
-                onClick={() => onSlotClick(slot)}
+                onClick={(event) => onSlotClick(event, slot)}
                 aria-label={
                   isFiller
                     ? '補齊畫面的空格'
@@ -816,14 +803,14 @@ export default function PlayBoard({
                     </span>
                   )}
                 </span>
-                {isPlaced ? null : <JigStroke d={piecePath(slot.edges, tabs)} />}
+                {isPlaced ? null : <JigStroke d={slot.path} />}
               </button>
             );
           })}
         </div>
       </div>
 
-      <div className="conveyor" {...(reviewing ? { inert: '' } : {})}>
+      <div className="conveyor" {...(reviewing || doneView ? { inert: '' } : {})}>
         <button className="conveyor-arrow" type="button" onClick={() => scrollTray(-1)} aria-label="向左看更多碎片">‹</button>
         <div className="conveyor-main">
           <div
@@ -834,16 +821,15 @@ export default function PlayBoard({
             onPointerMove={onTrackPointerMove}
             onPointerUp={onTrackPointerUp}
             onPointerCancel={onTrackPointerUp}
-            onWheel={onTrackWheel}
           >
             {remaining.map((cellData) => {
-              const slot = slots.find((item) => item.cell?.id === cellData.id);
-              const isLifted = dragging?.cell.id === cellData.id;
+              const slot = slotById.get(cellData.id);
+              const isLifted = dragging?.id === cellData.id;
               return (
                 <button
                   key={cellData.id}
                   type="button"
-                  data-key={cellData.key}
+                  disabled={spectate}
                   className={[
                     'chip',
                     selectedView?.id === cellData.id ? 'is-selected' : '',
@@ -852,7 +838,7 @@ export default function PlayBoard({
                     isLifted ? 'is-dragging' : '',
                   ].filter(Boolean).join(' ')}
                   onPointerDown={(event) => onPiecePointerDown(event, cellData)}
-                  onKeyDown={(event) => onPieceKeyDown(event, cellData)}
+                  onClick={(event) => onPieceClick(event, cellData)}
                   draggable={false}
                   aria-pressed={selectedView?.id === cellData.id}
                   aria-label={`碎片 ${answerOf(cellData, mode)}`}
@@ -866,7 +852,7 @@ export default function PlayBoard({
                       {answerOf(cellData, mode)}
                     </span>
                   </span>
-                  {slot ? <JigStroke d={piecePath(slot.edges, tabs)} /> : null}
+                  {slot ? <JigStroke d={slot.path} /> : null}
                 </button>
               );
             })}
@@ -914,10 +900,10 @@ export default function PlayBoard({
             style={{ clipPath: draggingSlot ? `url(#jig-${draggingSlot.index})` : undefined }}
           >
             <span className="slot-glyph" lang={mode.answer === 'roma' ? undefined : 'ja'}>
-              {answerOf(dragging.cell, mode)}
+              {answerOf(dragging, mode)}
             </span>
           </span>
-          {draggingSlot ? <JigStroke d={piecePath(draggingSlot.edges, tabs)} /> : null}
+          {draggingSlot ? <JigStroke d={draggingSlot.path} /> : null}
         </div>
       ) : null}
 
@@ -957,22 +943,17 @@ export default function PlayBoard({
               )}
             </div>
           ) : (
-            <p
+            <button
               className="gallery-hint"
-              role="button"
-              tabIndex={0}
+              type="button"
+              autoFocus
               onClick={(event) => {
                 event.stopPropagation();
-                onGalleryClick();
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return;
-                event.preventDefault();
-                onGalleryClick();
+                setShowMenu(true);
               }}
             >
               點擊畫面繼續
-            </p>
+            </button>
           )}
           {spectate ? null : (
             <button

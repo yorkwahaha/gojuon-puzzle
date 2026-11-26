@@ -12,15 +12,24 @@ const AMBIENT_NOTES = [110, 130.81, 146.83, 164.81, 196, 164.81, 146.83, 130.81]
 const kanaBuffers = new Map();
 
 function audioContext() {
-  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') ctx.resume();
+  if (!ctx) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return null;
+    try {
+      ctx = new Context();
+    } catch {
+      return null;
+    }
+  }
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   return ctx;
 }
 
 export function setMuted(value) {
   muted = value;
-  if (muted && voiceSource) {
-    voiceToken += 1;
+  if (!muted) return;
+  voiceToken += 1;
+  if (voiceSource) {
     try {
       voiceSource.stop();
     } catch {
@@ -31,11 +40,7 @@ export function setMuted(value) {
 }
 
 export function unlockAudio() {
-  try {
-    audioContext();
-  } catch {
-    // ignore
-  }
+  return Boolean(audioContext());
 }
 
 function envGain(node, t, vol, dur) {
@@ -47,6 +52,7 @@ function envGain(node, t, vol, dur) {
 export function playPickup() {
   if (muted) return;
   const ac = audioContext();
+  if (!ac) return;
   const t = ac.currentTime;
   const osc = ac.createOscillator();
   const gain = ac.createGain();
@@ -67,6 +73,7 @@ export function playPickup() {
 export function playSnap() {
   if (muted) return;
   const ac = audioContext();
+  if (!ac) return;
   const t = ac.currentTime;
   [620, 980].forEach((freq, i) => {
     const osc = ac.createOscillator();
@@ -84,6 +91,7 @@ export function playSnap() {
 export function playComplete() {
   if (muted) return;
   const ac = audioContext();
+  if (!ac) return;
   const t = ac.currentTime;
   const notes = [392, 494, 587, 784];
   notes.forEach((freq, i) => {
@@ -116,6 +124,7 @@ function stopAmbient() {
 function startAmbient() {
   stopAmbient();
   const ac = audioContext();
+  if (!ac) return;
   const master = ac.createGain();
   master.gain.value = 0.05;
   master.connect(ac.destination);
@@ -167,15 +176,6 @@ export function stopBgm() {
   current.load();
 }
 
-export function resumeBgm() {
-  if (bgmMuted) return;
-  if (bgm) {
-    bgm.play().catch(() => {});
-    return;
-  }
-  if (bgmKind === 'ambient' && !ambientGain) startAmbient();
-}
-
 export function playBgm(name) {
   stopBgm();
   if (!name) {
@@ -219,7 +219,7 @@ function loadKana(key) {
           if (!res.ok) throw new Error('missing kana');
           return res.arrayBuffer();
         })
-        .then((data) => audioContext().decodeAudioData(data.slice(0)))
+        .then((data) => ctx.decodeAudioData(data))
         .catch((err) => {
           kanaBuffers.delete(url);
           throw err;
@@ -230,14 +230,14 @@ function loadKana(key) {
 }
 
 export function primeKana(key) {
-  if (!key) return;
-  unlockAudio();
+  if (muted || !key || !unlockAudio()) return;
   loadKana(key).catch(() => {});
 }
 
 export function speakKana(key) {
   if (muted || !key) return;
   const ac = audioContext();
+  if (!ac) return;
   const token = ++voiceToken;
   if (voiceSource) {
     try {

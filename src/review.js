@@ -19,13 +19,11 @@ export function derange(list, rand) {
   return arr;
 }
 
-export const REVIEW_LIMIT = 3;
-
-export function topMissed(cells, counts, limit = REVIEW_LIMIT) {
+export function topMissed(cells, counts) {
   return cells
     .filter((cell) => (counts[cell.id] || 0) > 0)
     .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0) || a.key.localeCompare(b.key))
-    .slice(0, limit);
+    .slice(0, 3);
 }
 
 export function choiceOptions(item, pool, rand, n = 4) {

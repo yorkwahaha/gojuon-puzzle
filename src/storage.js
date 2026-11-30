@@ -73,6 +73,14 @@ function write(state) {
   }
 }
 
+export function watchProgress(refresh) {
+  const onStorage = event => {
+    if (event.storageArea === localStorage && (event.key === KEY || event.key === null)) refresh();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
+}
+
 export function loadPrefs() {
   return cloneState(read());
 }
@@ -108,8 +116,8 @@ export function closePuzzle(puzzleId) {
   write({ ...state, closed: { ...state.closed, [puzzleId]: 1 } });
 }
 
-export function getLevelRecords(puzzleId) {
-  const times = read().levels[puzzleId] || {};
+export function getLevelRecords(puzzleId, levels = read().levels) {
+  const times = levels[puzzleId] || {};
   return Object.entries(times)
     .map(([sizeId, ms]) => ({ sizeId, ms }))
     .sort((a, b) => a.ms - b.ms);
@@ -129,8 +137,8 @@ export function recordMistakes(mistakes) {
   write({ ...state, mistakes: nextMistakes });
 }
 
-export function getWeakest(limit = 3) {
-  return Object.values(read().mistakes)
+export function getWeakest(limit = 3, mistakes = read().mistakes) {
+  return Object.values(mistakes)
     .sort((a, b) => b.count - a.count)
     .slice(0, limit);
 }

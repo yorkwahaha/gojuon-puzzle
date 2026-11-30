@@ -35,6 +35,9 @@ export default function ReviewDrill({
   wrong,
   spectate,
   onSpeak,
+  onExit,
+  voiceNotice,
+  offline,
   onPickLeft,
   onPickRight,
   onPickChoice,
@@ -43,15 +46,15 @@ export default function ReviewDrill({
   const total = items.length;
   const rootRef = useRef(null);
   useEffect(() => {
-    const previous = document.activeElement;
-    rootRef.current?.querySelector('button:not([disabled])')?.focus();
-    return () => {
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
+    if (spectate) return;
+    const dialog = rootRef.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [spectate]);
+  const Container = spectate ? 'div' : 'dialog';
 
   return (
-    <div className="review" ref={rootRef} role="dialog" aria-labelledby="review-title">
+    <Container className="review" ref={rootRef} onCancel={event => event.preventDefault()} aria-labelledby="review-title">
       <div className={`review-card${mode.answer === 'roma' ? ' is-roma' : ''}`}>
         <p className="stamp">習</p>
         <h2 id="review-title">錯字複習</h2>
@@ -60,6 +63,8 @@ export default function ReviewDrill({
             ? `本關最容易搞混的 ${total} 個字 · 觀戰中`
             : `本關最容易搞混的 ${total} 個字，對上才算過`}
         </p>
+        {offline ? <p role="status">教室同步中斷，連線恢復後會補送進度。</p> : null}
+        {voiceNotice}
         <p className="review-meter" aria-live="polite">{doneCount} / {total}</p>
 
         {kind === 'choice' ? (
@@ -141,7 +146,8 @@ export default function ReviewDrill({
             </div>
           </div>
         )}
+        {spectate ? null : <button className="pref" type="button" onClick={onExit}>離開本局</button>}
       </div>
-    </div>
+    </Container>
   );
 }

@@ -2,7 +2,6 @@
   --paper: oklch(0.93 0.018 88);
   --ink: oklch(0.2 0.02 48);
   --ink-soft: oklch(0.44 0.02 55);
-  --ink-faint: oklch(0.6 0.018 70);
   --vermilion: oklch(0.52 0.18 32);
   --vermilion-deep: oklch(0.42 0.16 30);
   --tile: oklch(0.97 0.012 95);
@@ -706,6 +705,7 @@ button {
 
 .play {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   width: 100%;
   max-width: 100%;
@@ -719,13 +719,13 @@ button {
     var(--lacquer);
 }
 
-.play :not(.review-card, .review-card *) {
+:is(.stage, .conveyor) {
   touch-action: none;
 }
 
 .review-card,
 .review-card * {
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 
 .hud {
@@ -919,14 +919,12 @@ button {
   background: oklch(0.45 0.16 25 / 0.92);
 }
 
-.slot.is-placed .slot-face,
-.slot.is-filler .slot-face {
+.slot.is-placed .slot-face {
   color: transparent;
   pointer-events: none;
   filter: none;
 }
 
-.slot.is-filler,
 .slot.is-placed {
   pointer-events: none;
 }
@@ -1131,10 +1129,11 @@ button {
 }
 
 .gallery-photo {
-  width: min(92vw, calc(86dvh * 2));
+  width: auto;
   height: auto;
-  aspect-ratio: 2 / 1;
-  object-fit: cover;
+  max-width: 92vw;
+  max-height: 86dvh;
+  object-fit: contain;
   object-position: center;
   filter: drop-shadow(0 0 28px oklch(0.85 0.08 85 / 0.35));
   animation: gallery-glow 2.8s ease-in-out infinite;
@@ -1229,6 +1228,13 @@ button {
 }
 
 .review {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  color: var(--ink);
   position: fixed;
   inset: 0;
   z-index: 96;
@@ -1236,6 +1242,16 @@ button {
   place-items: center;
   padding: 20px;
   background: oklch(0.16 0.03 48 / 0.62);
+}
+
+.play > .voice-error {
+  position: absolute;
+  z-index: 91;
+  top: 64px;
+  left: 12px;
+  padding: 8px 12px;
+  color: var(--ink);
+  background: var(--paper);
 }
 
 .review-card {

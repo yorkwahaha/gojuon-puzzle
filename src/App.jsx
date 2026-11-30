@@ -6,7 +6,7 @@ import { BOARD_SIZES, sizeCount } from './grid.js';
 import { modeIdOf, MODE_BY_ID } from './modes.js';
 import { PUZZLES, puzzleById } from './puzzleImages.js';
 import { playBgm, setMuted, setBgmMuted, stopBgm, unlockAudio } from './audio.js';
-import { closePuzzle, formatTime, getLevelRecords, getWeakest, isPuzzleClear, loadPrefs, savePrefs } from './storage.js';
+import { closePuzzle, formatTime, getLevelRecords, getWeakest, isPuzzleClear, loadPrefs, savePrefs, watchProgress } from './storage.js';
 import {
   HEARTBEAT_MS,
   createStudentSync,
@@ -113,10 +113,11 @@ function Game({ room, lesson, initialSnapshot, offline, pushLive }) {
   const listen = boardId === 'listen';
   const size = BOARD_SIZES.find((item) => item.id === sizeId) || BOARD_SIZES[0];
   const locked = Boolean(lesson);
-  const [levelTimes, setLevelTimes] = useState(() => loadPrefs().levels);
-  const [closed, setClosed] = useState(() => loadPrefs().closed || {});
-  const levelRecords = getLevelRecords(puzzle.id);
-  const weakest = getWeakest(3);
+  const [progress, setProgress] = useState(loadPrefs);
+  const {levels: levelTimes, closed} = progress;
+  useEffect(() => watchProgress(() => setProgress(loadPrefs())), []);
+  const levelRecords = getLevelRecords(puzzle.id, levelTimes);
+  const weakest = getWeakest(3, progress.mistakes);
   const puzzleClear = isPuzzleClear(levelTimes, puzzle.id);
   const revealed = puzzleClear && !closed[puzzle.id];
   const watching = Boolean(room);
@@ -178,15 +179,13 @@ function Game({ room, lesson, initialSnapshot, offline, pushLive }) {
   function leavePlay() {
     stopBgm();
     setRestored(null);
-    const prefs = loadPrefs();
-    setLevelTimes(prefs.levels);
-    setClosed(prefs.closed || {});
+    setProgress(loadPrefs());
     setScreen('home');
   }
 
   function coverPuzzle() {
     closePuzzle(puzzle.id);
-    setClosed(loadPrefs().closed || {});
+    setProgress(loadPrefs());
   }
 
   useEffect(() => {
@@ -200,6 +199,7 @@ function Game({ room, lesson, initialSnapshot, offline, pushLive }) {
         <div className="grain" />
         <PlayBoard
           config={playConfig}
+          offline={offline}
           watching={watching && !offline}
           restored={restored}
           onLiveState={watching ? pushLive : undefined}

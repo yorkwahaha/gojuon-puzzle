@@ -124,10 +124,11 @@ function writeStudentToken(code, invite, token) {
   }
 }
 
-export function readTeacherSession() {
+export function readTeacherSession(code) {
   try {
-    const parsed = JSON.parse(sessionStorage.getItem(TEACHER_KEY) || 'null');
-    if (parsed && typeof parsed.code === 'string' && CODE_RE.test(parsed.code)
+    const saved = (code && sessionStorage.getItem(`${TEACHER_KEY}:${code}`)) || sessionStorage.getItem(TEACHER_KEY);
+    const parsed = JSON.parse(saved || 'null');
+    if (parsed && (!code || parsed.code === code) && typeof parsed.code === 'string' && CODE_RE.test(parsed.code)
         && typeof parsed.teacherToken === 'string' && TOKEN_RE.test(parsed.teacherToken)) return parsed;
   } catch {
     // ignore
@@ -137,7 +138,11 @@ export function readTeacherSession() {
 
 function writeTeacherSession(session) {
   try {
-    sessionStorage.setItem(TEACHER_KEY, JSON.stringify(session));
+    const previous = readTeacherSession();
+    if (previous) sessionStorage.setItem(`${TEACHER_KEY}:${previous.code}`, JSON.stringify(previous));
+    const value = JSON.stringify(session);
+    sessionStorage.setItem(`${TEACHER_KEY}:${session.code}`, value);
+    sessionStorage.setItem(TEACHER_KEY, value);
   } catch {
     // ignore
   }
@@ -183,6 +188,12 @@ export async function endRoom({code, teacherToken}) {
   const result = await api(`/rooms/${code}/end`, { method: 'POST', token: teacherToken });
   if (!result.ok) {
     throw new Error(result.data?.error || 'end_failed');
+  }
+  try {
+    sessionStorage.removeItem(`${TEACHER_KEY}:${code}`);
+    if (readTeacherSession()?.code === code) sessionStorage.removeItem(TEACHER_KEY);
+  } catch {
+    // Ending the server session succeeds even if storage is unavailable.
   }
 }
 

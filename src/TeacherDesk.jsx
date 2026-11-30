@@ -45,8 +45,7 @@ function EndClassControls({ pending, onEnd }) {
 export default function TeacherDesk() {
   const [session, setSession] = useState(() => {
     const { room } = parseRoomFromUrl();
-    const stored = readTeacherSession();
-    return stored && (!room || stored.code === room) ? stored : null;
+    return readTeacherSession(room);
   });
   const [bootLesson] = useState(() => session?.lesson || parseLesson());
   const bootMode = bootLesson ? bootLesson.modeId.split('-') : [];

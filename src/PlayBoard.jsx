@@ -12,7 +12,7 @@ import {
   seeded,
   shuffle,
 } from './jigsaw.js';
-import { playComplete, playPickup, playSnap, primeKana, setBgmMuted, speakKana } from './audio.js';
+import { playComplete, playPickup, playSnap, primeKana, setBgmMuted, speakKana, stopVoice } from './audio.js';
 import { formatTime, loadPrefs, recordLevelBest, recordMistakes, savePrefs } from './storage.js';
 import { playSnapshot } from './room.js';
 import { choiceOptions, derange, topMissed, withoutHomophones } from './review.js';
@@ -66,6 +66,7 @@ export default function PlayBoard({
   restored = null,
   onLiveState,
   watching = false,
+  offline = false,
   onCopyLink,
 }) {
   const { modeId, chartId, puzzle, sizeId, seed, shape = 'jigsaw' } = config;
@@ -99,6 +100,7 @@ export default function PlayBoard({
   const hotSlotRef = useRef(null);
   const hitRaf = useRef(0);
   const hitPoint = useRef({ x: 0, y: 0 });
+  const [failedVoice, setFailedVoice] = useState(null);
   const [dragging, setDragging] = useState(null);
   const [hotSlotId, setHotSlotId] = useState(null);
   const resumeMs = restored?.elapsedMs ?? (restored?.startedAt ? Math.max(0, Date.now() - restored.startedAt) : 0);
@@ -177,7 +179,6 @@ export default function PlayBoard({
   const cell = Math.min(stage.w / cols, stage.h / rows);
   const frame = { w: cell * cols, h: cell * rows };
   const tabFrac = tabs ? TAB_FRAC : 0;
-  const tab = cell * tabFrac;
   const fit = fittedImage(cols, rows, imgSize?.w, imgSize?.h);
 
   const slots = useMemo(() => {
@@ -232,6 +233,7 @@ export default function PlayBoard({
   }, [puzzle.url]);
 
   useEffect(() => () => {
+    stopVoice();
     if (wrongTimer.current) window.clearTimeout(wrongTimer.current);
     if (reviewTimer.current) window.clearTimeout(reviewTimer.current);
     if (ignoreSlotTimer.current) window.clearTimeout(ignoreSlotTimer.current);
@@ -314,9 +316,20 @@ export default function PlayBoard({
     return undefined;
   }, [choicePick, complete, config, done, focusSlot, matched, missCounts, mistakes, onLiveState, placed, reviewItems, reviewLeft, reviewRight, reviewWrong, selected, spectate, wrongId, wrongPieceId]);
 
-  function speak(cellData) {
-    speakKana(cellData.key);
+  async function speak(cellData) {
+    const played = await speakKana(cellData.key);
+    if (played !== null) setFailedVoice(played ? null : cellData);
+    return played;
   }
+
+  async function listenToSlot(item) {
+    setFocusSlot(null);
+    if (await speak(item)) setFocusSlot(item);
+  }
+
+  const voiceNotice = failedVoice && mode.listen && !doneView ? (
+    <p className="voice-error" role="alert">無法播放讀音。 <button type="button" onClick={() => reviewing || spectate ? speak(failedVoice) : listenToSlot(failedVoice)}>重播</button></p>
+  ) : null;
 
   function finishReview() {
     if (completionMs.current != null) {
@@ -338,40 +351,22 @@ export default function PlayBoard({
     }, 520);
   }
 
-  function pickReviewLeft(id) {
+  function pickReviewPair(id, fromLeft) {
     if (spectate || reviewWrong) return;
-    const item = cells.find((cellData) => cellData.id === id);
-    if (item) speak(item);
-    if (reviewRight) {
-      if (id === reviewRight) {
-        setMatched((prev) => (prev.includes(id) ? prev : [...prev, id]));
-        setReviewLeft(null);
-        setReviewRight(null);
-        setReviewWrong(false);
-        return;
-      }
-      setReviewLeft(id);
-      flashReviewWrong();
+    if (fromLeft) {
+      const item = cells.find(cellData => cellData.id === id);
+      if (item) speak(item);
+    }
+    const other = fromLeft ? reviewRight : reviewLeft;
+    if (other === id) {
+      setMatched(prev => prev.includes(id) ? prev : [...prev, id]);
+      setReviewLeft(null);
+      setReviewRight(null);
       return;
     }
-    setReviewLeft(id);
-  }
-
-  function pickReviewRight(id) {
-    if (spectate || reviewWrong) return;
-    if (reviewLeft) {
-      if (id === reviewLeft) {
-        setMatched((prev) => (prev.includes(id) ? prev : [...prev, id]));
-        setReviewLeft(null);
-        setReviewRight(null);
-        setReviewWrong(false);
-        return;
-      }
-      setReviewRight(id);
-      flashReviewWrong();
-      return;
-    }
-    setReviewRight(id);
+    if (fromLeft) setReviewLeft(id);
+    else setReviewRight(id);
+    if (other) flashReviewWrong();
   }
 
   function pickReviewChoice(id) {
@@ -392,10 +387,14 @@ export default function PlayBoard({
     return () => window.clearTimeout(id);
   }, [done, matched.length, reviewItems, spectate]);
 
-  function place(piece, slotCell) {
+  async function place(piece, slotCell) {
     if (!piece || !slotCell || placed.has(slotCell.id)) return;
     const correct = piece.id === slotCell.id;
-    if (speakSlotOnPlace(correct, mode)) speak(slotCell);
+    if (mode.listen && focusSlot?.id !== slotCell.id) {
+      if (!await speak(slotCell)) return;
+    } else if (speakSlotOnPlace(correct, mode)) {
+      void speak(slotCell);
+    }
     if (correct) {
       playSnap();
       setPlaced((prev) => {
@@ -446,8 +445,11 @@ export default function PlayBoard({
       place(selected, slot.cell);
       return;
     }
-    if (mode.listen) speak(slot.cell);
-    setFocusSlot(slot.cell);
+    if (mode.listen) {
+      void listenToSlot(slot.cell);
+    } else {
+      setFocusSlot(slot.cell);
+    }
   }
 
   function slotIdAt(x, y) {
@@ -458,7 +460,10 @@ export default function PlayBoard({
         return slot.dataset.slotId;
       }
     }
-    const slots = document.querySelectorAll('.slot:not(:disabled)');
+    const board = stageRef.current?.querySelector('.board-frame');
+    const bounds = board?.getBoundingClientRect();
+    if (!bounds || x < bounds.left || y < bounds.top || x > bounds.right || y > bounds.bottom) return null;
+    const slots = board.querySelectorAll('.slot:not(:disabled)');
     for (const slot of slots) {
       if (!slot.dataset.slotId || slot.classList.contains('is-placed')) continue;
       const box = slot.getBoundingClientRect();
@@ -705,7 +710,8 @@ export default function PlayBoard({
         </defs>
       </svg>
 
-      <header className="hud">
+      {reviewing ? null : voiceNotice}
+      <header className="hud" {...(!spectate && (reviewing || doneView) ? {inert: ''} : {})}>
         {spectate ? null : (
           <button className="ghost-btn" type="button" onClick={onExit}>離開</button>
         )}
@@ -761,7 +767,6 @@ export default function PlayBoard({
             height: frame.h,
             '--cols': cols,
             '--rows': rows,
-            '--tab': `${tab}px`,
           }}
         >
           {slots.map((slot) => {
@@ -778,7 +783,6 @@ export default function PlayBoard({
                 className={[
                   'slot',
                   isPlaced ? 'is-placed' : '',
-                  isFiller ? 'is-filler' : '',
                   isFocus ? 'is-focus' : '',
                   isWrong ? 'is-wrong' : '',
                 ].filter(Boolean).join(' ')}
@@ -930,9 +934,12 @@ export default function PlayBoard({
           choicePick={choicePickView}
           wrong={reviewWrongView}
           spectate={spectate}
+          voiceNotice={voiceNotice}
+          offline={offline}
+          onExit={onExit}
           onSpeak={speak}
-          onPickLeft={pickReviewLeft}
-          onPickRight={pickReviewRight}
+          onPickLeft={id => pickReviewPair(id, true)}
+          onPickRight={id => pickReviewPair(id, false)}
           onPickChoice={pickReviewChoice}
         />
       ) : null}

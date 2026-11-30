@@ -35,7 +35,7 @@ export function modeOf(board, piece) {
   const listen = board === 'listen';
   return {
     id: modeIdOf(board, piece),
-    prompt: listen ? 'listen' : board,
+    prompt: board,
     answer: piece,
     listen,
     title: listen ? `聽發音選${LABELS[piece]}` : `看${LABELS[board]}選${LABELS[piece]}`,

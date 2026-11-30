@@ -27,7 +27,10 @@ function audioContext() {
 
 export function setMuted(value) {
   muted = value;
-  if (!muted) return;
+  if (muted) stopVoice();
+}
+
+export function stopVoice() {
   voiceToken += 1;
   if (voiceSource) {
     try {
@@ -234,21 +237,18 @@ export function primeKana(key) {
   loadKana(key).catch(() => {});
 }
 
-export function speakKana(key) {
-  if (muted || !key) return;
+export async function speakKana(key) {
+  if (muted || !key) return null;
+  stopVoice();
+  const token = voiceToken;
   const ac = audioContext();
-  if (!ac) return;
-  const token = ++voiceToken;
-  if (voiceSource) {
-    try {
-      voiceSource.stop();
-    } catch {
-      // already stopped
-    }
-    voiceSource = null;
-  }
-  const start = (buffer) => {
-    if (token !== voiceToken) return;
+  if (!ac) return false;
+  try {
+    const buffer = await loadKana(key);
+    if (token !== voiceToken) return null;
+    if (ac.state !== 'running') await ac.resume();
+    if (token !== voiceToken) return null;
+    if (ac.state !== 'running') return false;
     const src = ac.createBufferSource();
     const gain = ac.createGain();
     src.buffer = buffer;
@@ -260,16 +260,8 @@ export function speakKana(key) {
     src.onended = () => {
       if (voiceSource === src) voiceSource = null;
     };
-  };
-  const play = (buffer) => {
-    if (ac.state === 'running') {
-      start(buffer);
-      return;
-    }
-    ac.resume().then(() => {
-      if (token !== voiceToken) return;
-      start(buffer);
-    }).catch(() => {});
-  };
-  loadKana(key).then(play).catch(() => {});
+    return true;
+  } catch {
+    return token === voiceToken ? false : null;
+  }
 }

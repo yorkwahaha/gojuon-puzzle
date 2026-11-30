@@ -90,6 +90,44 @@ test('snapshot validation rejects malformed fields without a server error', asyn
   assert.equal(response.status, 200);
 });
 
+test('resuming the same seat restores the board and fences delayed writes from the previous page', async () => {
+  const request = classroom();
+  const created = await request('/rooms', {method: 'POST', data: lesson});
+  const {code, inviteToken, teacherToken} = await created.json();
+  const path = `/rooms/${code}`;
+  const {studentToken: token} = await (await request(path + '/join', {method: 'POST', token: inviteToken})).json();
+  const resume = (writer, credential = token) => request(path + '/resume', {
+    method: 'POST', token: credential, data: {writer},
+  });
+  const first = 'a'.repeat(24);
+  const second = 'b'.repeat(24);
+  assert.equal((await resume(first, inviteToken)).status, 401);
+  const boot = await resume(first);
+  assert.equal(boot.status, 200);
+  assert.equal((await boot.json()).snapshot, null);
+  const send = (data) => request(path + '/snapshot', {method: 'PUT', token, data});
+  const play = {phase: 'play', config: {seed: 19}, placed: ['dakuon-ga'], mistakes: 2,
+    missCounts: {'dakuon-ga': 2}, elapsedMs: 6000, revision: 3, writer: first};
+  assert.equal((await send(play)).status, 200);
+  const resumed = await (await resume(second)).json();
+  assert.equal(resumed.previousWriter, first);
+  assert.equal(resumed.snapshot.phase, 'play');
+  assert.equal(resumed.snapshot.config.seed, 19);
+  assert.deepEqual(resumed.snapshot.placed, play.placed);
+  assert.deepEqual(resumed.snapshot.missCounts, play.missCounts);
+  assert.equal(resumed.revision, 3);
+  assert.equal((await (await resume(second)).json()).previousWriter, first);
+  assert.equal((await send({writer: second, heartbeat: true})).status, 200);
+  assert.equal((await send({...play, revision: 10, phase: 'lobby'})).status, 409);
+  assert.equal((await send({writer: first, heartbeat: true})).status, 409);
+  const viewed = await (await request(path, {token: teacherToken})).json();
+  assert.equal(viewed.snapshot.phase, 'play');
+  assert.equal(viewed.snapshot.revision, 3);
+  assert.ok(viewed.snapshot.elapsedMs >= 6000);
+  await request(path + '/end', {method: 'POST', token: teacherToken});
+  assert.equal((await resume(second)).status, 409);
+});
+
 test('ending a room while a snapshot is being read rejects that snapshot', async () => {
   const request = classroom();
   const {code, teacherToken, inviteToken} = await (await request('/rooms', {method: 'POST', data: lesson})).json();

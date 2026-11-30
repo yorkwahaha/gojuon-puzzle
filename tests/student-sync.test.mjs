@@ -22,8 +22,8 @@ function browser(t, handle) {
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const path = new URL(url).pathname;
     if (path.endsWith('/join')) return Response.json({studentToken: seat});
-    const body = JSON.parse(init.body);
-    return handle(path, body);
+    const body = init.body ? JSON.parse(init.body) : null;
+    return handle(path, body, init.method);
   });
 }
 
@@ -36,7 +36,7 @@ test('a slow bootstrap completes while heartbeats and rapid placements coalesce'
     requests.push(body);
     if (path.endsWith('/resume')) {
       await gate.promise;
-      return Response.json({lesson, previousWriter: null, revision: -1, snapshot: null});
+      return Response.json({lesson, revision: -1, snapshot: null});
     }
     if (requests.length === 2) await firstWrite.promise;
     return Response.json({revision: body.revision});
@@ -67,11 +67,16 @@ test('offline draft resumes only for its previous writer; a replaced page stops 
   let offline = true;
   let writes = 0;
   let saved = null;
-  browser(t, (path, body) => {
+  browser(t, (path, body, method) => {
     if (path.endsWith('/resume')) {
-      const previousWriter = writer;
+      if (method === 'GET') return Response.json({writer});
+      assert.equal(body.expectedWriter, writer);
+      if (body.draft) {
+        assert.equal(body.draft.writer, writer);
+        saved = body.draft;
+      }
       writer = body.writer;
-      return Response.json({lesson, previousWriter, revision: saved?.revision ?? -1, snapshot: saved});
+      return Response.json({lesson, revision: saved?.revision ?? -1, snapshot: saved});
     }
     writes++;
     if (offline) throw new Error('offline');
@@ -96,4 +101,44 @@ test('offline draft resumes only for its previous writer; a replaced page stops 
   assert.equal(status.at(-1), 'superseded');
   assert.equal(writes, count);
   assert.equal(saved.phase, 'play');
+});
+
+test('the student sees offline until a retry actually receives an acknowledgement', async t => {
+  const retry = Promise.withResolvers();
+  t.after(() => retry.resolve());
+  let attempts = 0;
+  const status = [];
+  browser(t, async (path, body) => {
+    if (path.endsWith('/resume')) return Response.json({lesson, revision: -1, snapshot: null});
+    if (++attempts === 1) throw new Error('offline');
+    await retry.promise;
+    return Response.json({revision: body.revision});
+  });
+  const sync = room.createStudentSync('ABCF', invite, () => {}, value => status.push(value));
+  await sync.tick();
+  await sync.publish(board);
+  const pending = sync.tick();
+  assert.equal(status.at(-1), 'offline');
+  retry.resolve();
+  await pending;
+  assert.equal(status.at(-1), '');
+});
+
+test('the student publishes review progress and the teacher anchors the received elapsed time locally', async t => {
+  const snapshot = room.playSnapshot({
+    config: {...lesson, puzzle: {id: lesson.puzzleId}, seed: 7},
+    placed: new Set(board.placed), mistakes: 2, missCounts: {'seion-a': 2},
+    startedAt: Date.now() + 60_000, elapsedMs: 1234, review: {keys: ['seion-a'], matched: []},
+  });
+  browser(t, () => Response.json({snapshot, studentJoined: true, studentConnected: true, ended: true}));
+  const received = Promise.withResolvers();
+  const before = performance.now();
+  const stop = room.subscribeRoom({code: 'ABCD', teacherToken: seat}, received.resolve);
+  const view = await received.promise;
+  stop();
+  assert.deepEqual(view.placed, board.placed);
+  assert.equal(view.phase, 'review');
+  assert.equal(view.missCounts['seion-a'], 2);
+  assert.equal(view.elapsedMs, 1234);
+  assert.ok(view.receivedAt >= before && view.receivedAt <= performance.now());
 });

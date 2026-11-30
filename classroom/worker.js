@@ -23,8 +23,9 @@ export default {
     if (method === 'OPTIONS') return preflight();
 
     const creating = method === 'POST' && path === '/rooms';
-    const expected = {'': 'GET', '/join': 'POST', '/snapshot': 'PUT', '/end': 'POST'};
-    if (!creating && (!code || method !== expected[action])) return json(404, {error: 'not_found'});
+    const expected = {'': 'GET', '/join': 'POST', '/resume': 'POST', '/snapshot': 'PUT', '/end': 'POST'};
+    const readingWriter = action === '/resume' && method === 'GET';
+    if (!creating && (!code || (!readingWriter && method !== expected[action]))) return json(404, {error: 'not_found'});
     if (!creating && !bearer(request)) {
       return action === '/join' ? json(403, {error: 'invalid_invite'}) : json(401, {error: 'unauthorized'});
     }

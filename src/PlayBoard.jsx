@@ -63,6 +63,7 @@ export default function PlayBoard({
   onExit,
   spectate = false,
   liveState = null,
+  restored = null,
   onLiveState,
   watching = false,
   onCopyLink,
@@ -100,32 +101,36 @@ export default function PlayBoard({
   const hitPoint = useRef({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(null);
   const [hotSlotId, setHotSlotId] = useState(null);
-  const startedAt = useRef(performance.now());
+  const resumeMs = restored?.elapsedMs ?? (restored?.startedAt ? Math.max(0, Date.now() - restored.startedAt) : 0);
+  const startedAt = useRef(performance.now() - resumeMs);
   const [stage, setStage] = useState({ w: 0, h: 0 });
-  const [placed, setPlaced] = useState(() => new Set());
-  const [selected, setSelected] = useState(null);
-  const [focusSlot, setFocusSlot] = useState(null);
-  const [mistakes, setMistakes] = useState(0);
-  const [missCounts, setMissCounts] = useState({});
+  const [placed, setPlaced] = useState(() => new Set(cells.filter(item => restored?.placed?.includes(item.id)).map(item => item.id)));
+  const [selected, setSelected] = useState(() => cells.find(item => item.id === restored?.selected) || null);
+  const [focusSlot, setFocusSlot] = useState(() => cells.find(item => item.id === restored?.focusSlot) || null);
+  const [mistakes, setMistakes] = useState(restored?.mistakes || 0);
+  const [missCounts, setMissCounts] = useState(() => restored?.missCounts ?? restored?.review?.counts ?? {});
   const [wrongId, setWrongId] = useState(null);
   const [wrongPieceId, setWrongPieceId] = useState(null);
   const wrongTimer = useRef(null);
   const reviewTimer = useRef(null);
-  const settled = useRef(false);
-  const completionMs = useRef(null);
-  const [reviewItems, setReviewItems] = useState(null);
-  const [matched, setMatched] = useState([]);
-  const [reviewLeft, setReviewLeft] = useState(null);
-  const [reviewRight, setReviewRight] = useState(null);
-  const [choicePick, setChoicePick] = useState(null);
+  const [reviewItems, setReviewItems] = useState(() => {
+    const items = restored?.review?.keys.map(id => cells.find(item => item.id === id)).filter(Boolean);
+    return items?.length ? items : null;
+  });
+  const settled = useRef(Boolean(reviewItems) || restored?.phase === 'done');
+  const completionMs = useRef(settled.current ? resumeMs : null);
+  const [matched, setMatched] = useState(() => (restored?.review?.matched || []).filter(id => reviewItems?.some(item => item.id === id)));
+  const [reviewLeft, setReviewLeft] = useState(restored?.review?.wrong ? null : restored?.review?.leftId ?? null);
+  const [reviewRight, setReviewRight] = useState(restored?.review?.wrong ? null : restored?.review?.rightId ?? null);
+  const [choicePick, setChoicePick] = useState(restored?.review?.wrong ? null : restored?.review?.choicePick ?? null);
   const [reviewWrong, setReviewWrong] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState(restored?.phase === 'done');
   const [imgSize, setImgSize] = useState(null);
   const [bgmOff, setBgmOff] = useState(() => loadPrefs().bgmMuted);
   const [showMenu, setShowMenu] = useState(false);
   const [trayScroll, setTrayScroll] = useState({ left: 0, span: 1, view: 1 });
   const galleryAt = useRef(0);
-  const wallStartedAt = useRef(Date.now());
+  const wallStartedAt = useRef(restored?.startedAt ?? Date.now());
 
   const placedView = spectate
     ? new Set(cells.filter((item) => liveState?.placed?.includes(item.id)).map((item) => item.id))
@@ -286,12 +291,13 @@ export default function PlayBoard({
       config,
       placed,
       mistakes,
+      missCounts,
       selected: selected?.id ?? null,
       focusSlot: focusSlot?.id ?? null,
       wrongId,
       wrongPieceId,
       startedAt: wallStartedAt.current,
-      elapsedMs: complete ? completionMs.current : null,
+      elapsedMs: completionMs.current ?? (performance.now() - startedAt.current),
       done,
       review: reviewItems
         ? {
@@ -707,7 +713,7 @@ export default function PlayBoard({
           <button className="ghost-btn" type="button" onClick={onCopyLink}>複製學生連結</button>
         ) : null}
         {spectate || watching ? (
-          <span className="watch-seal" aria-label={spectate ? '觀戰中' : '老師觀看中'}>觀</span>
+          <span className="watch-seal" aria-label={spectate ? '觀戰中' : '教室已連線'}>{spectate ? '觀' : '連'}</span>
         ) : null}
         {spectate ? null : (
           <button
@@ -734,7 +740,9 @@ export default function PlayBoard({
               : null}
             readMs={() => (
               spectate
-                ? (liveState?.startedAt ? Math.max(0, Date.now() - liveState.startedAt) : 0)
+                ? (liveState?.elapsedMs != null
+                  ? liveState.elapsedMs + Math.max(0, performance.now() - liveState.receivedAt)
+                  : liveState?.startedAt ? Math.max(0, Date.now() - liveState.startedAt) : 0)
                 : (performance.now() - startedAt.current)
             )}
           />

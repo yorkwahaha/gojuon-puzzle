@@ -8,7 +8,7 @@ export const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
 export const MAX_SNAPSHOT_BYTES = 16 * 1024;
 
 const PHASES = new Set(['lobby', 'play', 'review', 'done']);
-const ROOM_PATH = new RegExp(`^/rooms/([${CODE_ALPHABET}]{${CODE_LENGTH}})(/join|/snapshot|/end)?$`);
+const ROOM_PATH = new RegExp(`^/rooms/([${CODE_ALPHABET}]{${CODE_LENGTH}})(/join|/resume|/snapshot|/end)?$`);
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{24}$/;
 
 const CORS = {
@@ -62,26 +62,30 @@ function sanitizeIdList(raw, max = 100) {
   return [...new Set(raw.slice(0, max).map((id) => clipString(id, 32)).filter(Boolean))];
 }
 
+function sanitizeCounts(raw, keySet) {
+  const counts = Object.create(null);
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, count] of Object.entries(raw).slice(0, 100)) {
+      const safeId = clipString(id, 32);
+      if (keySet && !keySet.has(safeId)) continue;
+      counts[safeId] = clipInt(count, 0, 999) || 0;
+    }
+  }
+  return counts;
+}
+
 function sanitizeReview(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const keys = sanitizeIdList(raw.keys, 8);
   if (!keys.length) return null;
   const keySet = new Set(keys);
-  const counts = Object.create(null);
-  if (raw.counts && typeof raw.counts === 'object' && !Array.isArray(raw.counts)) {
-    for (const [id, count] of Object.entries(raw.counts).slice(0, 100)) {
-      const safeId = clipString(id, 32);
-      if (!keySet.has(safeId)) continue;
-      counts[safeId] = clipInt(count, 0, 999) || 0;
-    }
-  }
   const member = (value) => {
     const id = clipString(value, 32);
     return id && keySet.has(id) ? id : null;
   };
   return {
     keys,
-    counts,
+    counts: sanitizeCounts(raw.counts, keySet),
     matched: sanitizeIdList(raw.matched, 8).filter((id) => keySet.has(id)),
     leftId: member(raw.leftId),
     rightId: member(raw.rightId),
@@ -99,6 +103,7 @@ export function sanitizeSnapshot(raw, lesson) {
     config: config ? {...config, seed: clipInt(raw.config?.seed, 0, 4294967295)} : null,
     placed: sanitizeIdList(raw.placed),
     mistakes: clipInt(raw.mistakes, 0, 999) || 0,
+    missCounts: sanitizeCounts(raw.missCounts ?? raw.review?.counts),
     selected: clipString(raw.selected, 32) || null,
     focusSlot: clipString(raw.focusSlot, 32) || null,
     wrongId: clipString(raw.wrongId, 32) || null,
@@ -140,6 +145,7 @@ export function joinStudent(session, now) {
     return {error: 'occupied', status: 409};
   }
   session.studentToken = generateToken();
+  session.writer = null;
   session.studentSeenAt = now;
   session.snapshot = null;
   session.snapshotRevision = -1;
@@ -150,19 +156,56 @@ export function putSnapshot(session, token, raw, now) {
   if (!session || sessionExpired(session, now)) return {error: 'not_found', status: 404};
   if (!token || token !== session.studentToken) return {error: 'unauthorized', status: 401};
   if (session.ended) return {error: 'ended', status: 409};
+  if (session.writer && raw?.writer !== session.writer) return {error: 'superseded', status: 409};
+  if (session.writer && raw.heartbeat === true) {
+    session.studentSeenAt = now;
+    return {revision: session.snapshotRevision};
+  }
   const snapshot = sanitizeSnapshot(raw, session.lesson);
   if (!snapshot) return {error: 'invalid_snapshot', status: 400};
   const currentRevision = Number.isSafeInteger(session.snapshotRevision) ? session.snapshotRevision : -1;
   const nextRevision = snapshot.revision == null ? currentRevision + 1 : snapshot.revision;
   if (!Number.isSafeInteger(nextRevision)) return {error: 'invalid_snapshot', status: 400};
+  if (session.writer && session.snapshotWriter === session.writer && nextRevision === currentRevision) {
+    session.studentSeenAt = now;
+    return {revision: currentRevision, lesson: session.lesson || null};
+  }
   if (nextRevision <= currentRevision) {
     return {error: 'stale_snapshot', status: 409, revision: currentRevision};
   }
   snapshot.revision = nextRevision;
   session.snapshot = snapshot;
+  session.snapshotWriter = session.writer || null;
+  session.snapshotAt = now;
   session.snapshotRevision = nextRevision;
   session.studentSeenAt = now;
   return {revision: nextRevision, lesson: session.lesson || null};
+}
+
+function currentSnapshot(session, now) {
+  const snapshot = session.snapshot;
+  if (snapshot?.phase !== 'play' || snapshot.elapsedMs == null || !Number.isFinite(session.snapshotAt)) return snapshot;
+  return {...snapshot, elapsedMs: snapshot.elapsedMs + Math.max(0, now - session.snapshotAt)};
+}
+
+function resumeStudent(session, token, body, now) {
+  if (!token || token !== session.studentToken) return {error: 'unauthorized', status: 401};
+  if (session.ended) return {error: 'ended', status: 409};
+  const writer = body?.writer;
+  if (typeof writer !== 'string' || !TOKEN_PATTERN.test(writer)) return {error: 'invalid_writer', status: 400};
+  if (session.writer !== writer) {
+    if (body.expectedWriter !== (session.writer || null)) return {error: 'superseded', status: 409};
+    // Commit any newer offline progress in the same transaction as the handover.
+    const draft = body.draft;
+    if (session.writer && draft?.writer === session.writer && Number.isSafeInteger(draft.revision)
+        && draft.revision > session.snapshotRevision && PHASES.has(draft.phase)) {
+      const saved = putSnapshot(session, token, draft, now);
+      if (saved.error) return saved;
+    }
+    session.writer = writer;
+  }
+  session.studentSeenAt = now;
+  return {lesson: session.lesson || null, snapshot: currentSnapshot(session, now), revision: session.snapshotRevision ?? -1};
 }
 
 function teacherView(session, token, now) {
@@ -172,7 +215,7 @@ function teacherView(session, token, now) {
     ended: session.ended,
     studentJoined: Boolean(session.studentToken),
     studentConnected: studentConnected(session, now),
-    snapshot: session.snapshot,
+    snapshot: currentSnapshot(session, now),
   };
 }
 
@@ -262,9 +305,10 @@ export async function handleClassroomRequest(request, storage) {
   }
 
   let snapshot;
-  if (action === '/snapshot') {
+  if (action === '/snapshot' || action === '/resume') {
     if (token !== session.studentToken) return json(401, {error: 'unauthorized'});
     if (session.ended) return json(409, {error: 'ended'});
+    if (action === '/resume' && request.method === 'GET') return json(200, {writer: session.writer || null});
     const parsed = await readJson(request);
     if (parsed.error) return parsed.error;
     snapshot = parsed.value;
@@ -279,6 +323,8 @@ export async function handleClassroomRequest(request, storage) {
     if (action === '/join') {
       if (!token || token !== current.inviteToken) return json(403, {error: 'invalid_invite'});
       result = joinStudent(current, now);
+    } else if (action === '/resume') {
+      result = resumeStudent(current, token, snapshot, now);
     } else if (action === '/snapshot') {
       result = putSnapshot(current, token, snapshot, now);
     } else {

@@ -608,6 +608,7 @@ button {
 }
 
 .watch-offline {
+  pointer-events: none;
   position: fixed;
   top: 74px;
   left: 50%;

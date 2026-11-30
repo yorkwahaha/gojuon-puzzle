@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import PlayBoard from './PlayBoard.jsx';
 import LessonSetup from './LessonSetup.jsx';
 import { fittedSize } from './lesson.js';
@@ -9,10 +9,10 @@ import { playBgm, setMuted, setBgmMuted, stopBgm, unlockAudio } from './audio.js
 import { closePuzzle, formatTime, getLevelRecords, getWeakest, isPuzzleClear, loadPrefs, savePrefs } from './storage.js';
 import {
   HEARTBEAT_MS,
+  createStudentSync,
   lobbySnapshot,
   parseLesson,
   parseRoomFromUrl,
-  patchRoom,
 } from './room.js';
 
 function ClassroomLock({ title, message }) {
@@ -25,12 +25,15 @@ function ClassroomLock({ title, message }) {
   );
 }
 
-function ClassroomReconnect({ occupied }) {
+function ClassroomReconnect({ error }) {
+  const occupied = error === 'occupied';
+  const offline = error === 'offline';
   return (
     <div className="class-lock" role="status" aria-live="polite">
       <span className="class-lock-seal">待</span>
-      <h2>{occupied ? '教室已有學生' : '正在連接教室'}</h2>
-      <p>{occupied ? '此頁會自動重試。請等對方離開，或請老師另開一間。' : '正在確認邀請，此頁會自動重試。'}</p>
+      <h2>{occupied ? '教室已有學生' : offline ? '教室暫時連不上' : '正在連接教室'}</h2>
+      <p>{occupied ? '此頁會自動重試。請等對方離開，或請老師另開一間。'
+        : offline ? '網路恢復後會自動接回這堂課。' : '正在確認邀請，此頁會自動重試。'}</p>
     </div>
   );
 }
@@ -44,6 +47,7 @@ const LOCK_MESSAGES = {
   ended: ['老師已結束本次課程', '請向老師取得下一堂課的邀請連結。'],
   not_found: ['教室已過期', '請老師重新開啟教室，再用新的連結進來。'],
   invalid_invite: ['邀請連結無效', '請老師傳送完整的新教室連結。'],
+  superseded: ['課程已在另一頁接續', '請回到接續課程的分頁。'],
 };
 
 function ClassroomGame({ room, invite }) {
@@ -51,22 +55,14 @@ function ClassroomGame({ room, invite }) {
   const [error, setError] = useState('');
   const lockedMessage = Object.hasOwn(LOCK_MESSAGES, error) ? LOCK_MESSAGES[error] : null;
 
-  const pushLive = useCallback(async (payload) => {
-    try {
-      const result = await patchRoom(room, invite, payload);
-      setJoined((current) => current || { lesson: result.lesson || (!invite ? parseLesson() : null) });
-      setError('');
-    } catch (err) {
-      setError(err.message);
-    }
-  }, [invite, room]);
+  const [sync] = useState(() => createStudentSync(room, invite, setJoined, setError));
 
   useEffect(() => {
     if (lockedMessage) return undefined;
-    void pushLive({ phase: 'lobby' });
-    const id = window.setInterval(() => void pushLive({}), HEARTBEAT_MS);
+    void sync.tick();
+    const id = window.setInterval(sync.tick, HEARTBEAT_MS);
     return () => window.clearInterval(id);
-  }, [lockedMessage, pushLive]);
+  }, [lockedMessage, sync]);
 
   if (lockedMessage) {
     return (
@@ -80,34 +76,37 @@ function ClassroomGame({ room, invite }) {
   return (
     <>
       {joined ? (
-        <div {...(error === 'occupied' ? { inert: '' } : {})}>
-          <Game room={room} lesson={joined.lesson} pushLive={pushLive} />
-        </div>
+        <Game room={room} lesson={joined.lesson || (!invite ? parseLesson() : null)}
+          initialSnapshot={joined.snapshot} offline={error === 'offline'} pushLive={sync.publish} />
       ) : null}
-      {!joined || error === 'occupied' ? <ClassroomReconnect occupied={error === 'occupied'} /> : null}
+      {joined && error === 'offline' ? <p className="watch-offline" role="status">教室同步中斷，連線恢復後會補送進度。</p> : null}
+      {!joined ? <ClassroomReconnect error={error} /> : null}
     </>
   );
 }
 
-function Game({ room, lesson, pushLive }) {
-  const lessonMode = lesson ? lesson.modeId.split('-') : [];
-  const [screen, setScreen] = useState('home');
+function Game({ room, lesson, initialSnapshot, offline, pushLive }) {
+  const setup = lesson || initialSnapshot?.config;
+  const lessonMode = setup ? setup.modeId.split('-') : [];
+  const [restored, setRestored] = useState(() => initialSnapshot?.config?.seed != null
+    && ['play', 'review', 'done'].includes(initialSnapshot.phase) ? initialSnapshot : null);
+  const [screen, setScreen] = useState(restored ? 'play' : 'home');
   const [boardId, setBoardId] = useState(lessonMode[0] || 'kata');
   const [pieceId, setPieceId] = useState(lessonMode[1] || 'hira');
-  const [chartId, setChartId] = useState(lesson?.chartId || 'seion');
+  const [chartId, setChartId] = useState(setup?.chartId || 'seion');
   const [sizeId, setSizeId] = useState(() => fittedSize(
-    lesson?.chartId || 'seion',
+    setup?.chartId || 'seion',
     (lessonMode[0] || 'kata') === 'listen',
-    lesson?.sizeId || '8x4',
+    setup?.sizeId || '8x4',
   ));
   const [shape, setShape] = useState(() => {
-    if (lesson?.shape) return lesson.shape;
+    if (setup?.shape) return setup.shape;
     return loadPrefs().shape === 'rect' ? 'rect' : 'jigsaw';
   });
-  const [puzzleId, setPuzzleId] = useState(() => (lesson ? puzzleById(lesson.puzzleId).id : PUZZLES[0].id));
+  const [puzzleId, setPuzzleId] = useState(() => (setup ? puzzleById(setup.puzzleId).id : PUZZLES[0].id));
   const [muted, setMutedState] = useState(() => loadPrefs().muted);
   const [audioError, setAudioError] = useState(false);
-  const [seed, setSeed] = useState(1);
+  const [seed, setSeed] = useState(restored?.config.seed ?? 1);
   const puzzle = puzzleById(puzzleId);
   const modeId = modeIdOf(boardId, pieceId);
   const mode = MODE_BY_ID[modeId];
@@ -130,6 +129,21 @@ function Game({ room, lesson, pushLive }) {
     setMuted(screen === 'play' && listen ? false : muted);
   }, [listen, muted, screen]);
   useEffect(() => stopBgm, []);
+  useEffect(() => {
+    if (!restored) return undefined;
+    const resumeMusic = () => {
+      cleanup();
+      setBgmMuted(loadPrefs().bgmMuted);
+      playBgm(puzzle.bgm);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', resumeMusic, true);
+      window.removeEventListener('keydown', resumeMusic, true);
+    };
+    window.addEventListener('pointerdown', resumeMusic, true);
+    window.addEventListener('keydown', resumeMusic, true);
+    return cleanup;
+  }, [restored, puzzle]);
 
   function pickChart(id) {
     if (locked) return;
@@ -163,6 +177,7 @@ function Game({ room, lesson, pushLive }) {
 
   function leavePlay() {
     stopBgm();
+    setRestored(null);
     const prefs = loadPrefs();
     setLevelTimes(prefs.levels);
     setClosed(prefs.closed || {});
@@ -185,7 +200,8 @@ function Game({ room, lesson, pushLive }) {
         <div className="grain" />
         <PlayBoard
           config={playConfig}
-          watching={watching}
+          watching={watching && !offline}
+          restored={restored}
           onLiveState={watching ? pushLive : undefined}
           onExit={leavePlay}
         />
@@ -244,7 +260,7 @@ function Game({ room, lesson, pushLive }) {
               >
                 {muted ? '發音關' : '發音開'}
               </button>
-              {watching ? <span className="watch-chip">老師觀看中 · {room}</span> : null}
+              {watching && !offline ? <span className="watch-chip">教室已連線 · {room}</span> : null}
             </div>
           </header>
 

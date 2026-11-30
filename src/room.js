@@ -62,7 +62,7 @@ export function studentLink({code, inviteToken}) {
 }
 
 function roomApiBase() {
-  const env = import.meta.env.VITE_CLASSROOM_API;
+  const env = import.meta.env?.VITE_CLASSROOM_API;
   if (typeof env === 'string' && env.trim()) return env.trim().replace(/\/+$/, '');
   return PRODUCTION_API;
 }
@@ -143,22 +143,6 @@ function writeTeacherSession(session) {
   }
 }
 
-const lastSnapshot = new Map();
-const snapshotQueues = new Map();
-const snapshotRevisions = new Map();
-
-function nextSnapshotRevision(room) {
-  const next = (snapshotRevisions.get(room) ?? -1) + 1;
-  snapshotRevisions.set(room, next);
-  return next;
-}
-
-function syncSnapshotRevision(room, revision) {
-  if (!Number.isSafeInteger(revision) || revision < 0) return;
-  const current = snapshotRevisions.get(room) ?? -1;
-  if (revision > current) snapshotRevisions.set(room, revision);
-}
-
 function clearStudentToken(code, invite) {
   const key = studentTokenKey(code, invite);
   studentTokens.delete(key);
@@ -202,68 +186,105 @@ export async function endRoom({code, teacherToken}) {
   }
 }
 
-async function sendSnapshot(room, invite, payload) {
-  let token = readStudentToken(room, invite) || await joinRoom(room, invite);
-
-  const submit = () => {
-    const body = { ...payload, revision: nextSnapshotRevision(room) };
-    return api(`/rooms/${room}/snapshot`, { method: 'PUT', token, body });
-  };
-
-  let result = await submit();
-  if (result.status === 401) {
-    clearStudentToken(room, invite);
-    token = await joinRoom(room, invite);
-    result = await submit();
-  }
-  if (result.status === 409 && result.data?.error === 'stale_snapshot') {
-    syncSnapshotRevision(room, result.data?.revision);
-    result = await submit();
-  }
-  if (!result.ok || !result.data) throw new Error(result.data?.error || 'put_failed');
-  syncSnapshotRevision(room, result.data?.revision);
-  return result.data;
+function pendingBoard(draft) {
+  const snapshot = draft.snapshot;
+  if (snapshot.phase !== 'play' || snapshot.elapsedMs == null) return snapshot;
+  return {...snapshot, elapsedMs: snapshot.elapsedMs + Math.max(0, Date.now() - draft.savedAt)};
 }
 
-export async function patchRoom(room, invite, data) {
-  const previous = lastSnapshot.get(room) || {};
-  const next = { ...previous, ...data };
-  lastSnapshot.set(room, next);
+// One writer per loaded student page. A refresh claims the seat before it publishes anything.
+export function createStudentSync(room, invite, onReady, onStatus) {
+  const path = `/rooms/${room}`;
+  const writer = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
+  let token = readStudentToken(room, invite);
+  let expectedWriter;
+  let ready = false;
+  let busy = false;
+  let stopped = false;
+  let revision = -1;
+  let pending = null;
 
-  const pending = snapshotQueues.get(room);
-  if (pending) {
-    pending.latest = next;
-    return pending.promise;
+  const draftKey = () => `${STUDENT_KEY}:draft:${room}:${token}`;
+  function publish(snapshot) {
+    if (!ready || stopped) return;
+    revision += 1;
+    pending = {writer, revision, snapshot, savedAt: Date.now()};
+    try {
+      sessionStorage.setItem(draftKey(), JSON.stringify(pending));
+    } catch {
+      // The server's last acknowledged board remains available if browser storage is full.
+    }
+    return tick();
   }
 
-  const job = { latest: null, promise: null };
-  job.promise = (async () => {
-    let payload = next;
-    let lastResult = null;
-    while (payload) {
-      const sending = payload;
-      job.latest = null;
-      try {
-        lastResult = await sendSnapshot(room, invite, sending);
-      } catch (error) {
-        if (!job.latest) throw error;
-      }
-      payload = job.latest;
+  async function request(action, method, body) {
+    const result = await api(path + action, {method, token, body});
+    if (!result.ok || !result.data) throw new Error(result.data?.error || 'offline');
+    return result.data;
+  }
+
+  async function restore() {
+    if (!token) {
+      token = await joinRoom(room, invite);
+      expectedWriter = null;
+    } else if (expectedWriter === undefined) {
+      expectedWriter = (await request('/resume', 'GET')).writer;
     }
-    if (snapshotQueues.get(room) === job) snapshotQueues.delete(room);
-    return lastResult;
-  })().catch((error) => {
-    if (snapshotQueues.get(room) === job) snapshotQueues.delete(room);
-    throw error;
-  });
-  snapshotQueues.set(room, job);
-  return job.promise;
+    let draft;
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(draftKey()));
+      if (cached?.snapshot && cached.writer === expectedWriter
+          && Number.isSafeInteger(cached.revision) && Number.isFinite(cached.savedAt)) {
+        draft = {...pendingBoard(cached), writer: cached.writer, revision: cached.revision};
+      }
+    } catch {
+      // A missing or damaged local draft falls back to the authenticated server snapshot.
+    }
+    const data = await request('/resume', 'POST', {writer, expectedWriter, draft});
+    revision = data.revision;
+    ready = true;
+    onReady({lesson: data.lesson, snapshot: data.snapshot});
+  }
+
+  async function tick() {
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      if (!pending) {
+        if (ready) await request('/snapshot', 'PUT', {writer, heartbeat: true});
+        else await restore();
+        onStatus('');
+      }
+      while (pending) {
+        const sending = pending;
+        await request('/snapshot', 'PUT', {...pendingBoard(sending), writer, revision: sending.revision});
+        if (sending === pending) pending = null;
+        onStatus('');
+      }
+    } catch (error) {
+      const reason = error.message === 'stale_snapshot' ? 'superseded' : error.message;
+      if (reason === 'unauthorized') {
+        clearStudentToken(room, invite);
+        token = '';
+        expectedWriter = undefined;
+        pending = null;
+        ready = false;
+        onReady(null);
+      }
+      stopped = ['ended', 'not_found', 'invalid_invite', 'superseded'].includes(reason);
+      onStatus(stopped || reason === 'occupied' ? reason : 'offline');
+    } finally {
+      busy = false;
+    }
+  }
+  return {tick, publish};
 }
 
 function mapTeacherRoom(data) {
   return {
     phase: data?.studentJoined ? 'lobby' : 'empty',
     ...data?.snapshot,
+    receivedAt: performance.now(),
     studentConnected: Boolean(data?.studentConnected),
     ended: Boolean(data?.ended),
   };
@@ -323,7 +344,7 @@ export function lobbySnapshot({ modeId, chartId, puzzleId, sizeId, shape = 'jigs
   };
 }
 
-export function playSnapshot({ config, placed, mistakes, selected, focusSlot, wrongId, wrongPieceId, startedAt, elapsedMs, done, review }) {
+export function playSnapshot({ config, placed, mistakes, missCounts, selected, focusSlot, wrongId, wrongPieceId, startedAt, elapsedMs, done, review }) {
   return {
     phase: done ? 'done' : review ? 'review' : 'play',
     config: {
@@ -336,6 +357,7 @@ export function playSnapshot({ config, placed, mistakes, selected, focusSlot, wr
     },
     placed: [...placed],
     mistakes,
+    missCounts,
     selected: selected || null,
     focusSlot: focusSlot || null,
     wrongId,
